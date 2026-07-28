@@ -64,10 +64,10 @@ controls.update();
 
 // ---- 조명 + 바닥 (디오라마) ----
 
-scene.add(new THREE.HemisphereLight(0x9db4ff, 0x1a1712, 0.55));
-scene.add(new THREE.AmbientLight(0xffffff, 0.18));
+scene.add(new THREE.HemisphereLight(0x9db4ff, 0x1a1712, 0.9));
+scene.add(new THREE.AmbientLight(0xffffff, 0.45));
 
-const keyLight = new THREE.DirectionalLight(0xfff2e0, 1.1);
+const keyLight = new THREE.DirectionalLight(0xfff2e0, 1.65);
 keyLight.position.set(6, 10, 5);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(1024, 1024);
@@ -80,7 +80,7 @@ keyLight.shadow.camera.bottom = -8;
 keyLight.shadow.bias = -0.0015;
 scene.add(keyLight);
 
-const rimLight = new THREE.DirectionalLight(0x7aa2ff, 0.35);
+const rimLight = new THREE.DirectionalLight(0x7aa2ff, 0.55);
 rimLight.position.set(-6, 4, -6);
 scene.add(rimLight);
 
@@ -97,9 +97,14 @@ scene.add(floor);
 const cubeRoot = new THREE.Group();
 scene.add(cubeRoot);
 
-// ---- 그리드 텍스처 (면마다 색조만 다르게) ----
-
-function makeFaceTexture(baseColorHex) {
+// ---- 그리드 텍스처 (면마다 색조 + 워터마크 라벨 문자를 배경에 직접 굽는다) ----
+//
+// 캔버스는 표준 top-left 원점으로 그린다. PlaneGeometry의 UV는 로컬 X(=colAxis, "오른쪽")를
+// u, 로컬 Y(=rowAxis, "위쪽")를 v로 매핑하고, CanvasTexture는 기본 flipY=true라 canvas의
+// 위쪽(y=0)이 v=1("위")에 대응한다 — 즉 캔버스에 글자를 그냥 정방향으로 그리면 모든 면에서
+// (F/B/L/R/U/D 축 정의가 전부 normal = colAxis × rowAxis 우수계이므로) 밖에서 봤을 때
+// 좌우/상하가 뒤집히지 않는다.
+function makeFaceTexture(baseColorHex, letter) {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -109,6 +114,18 @@ function makeFaceTexture(baseColorHex) {
   const base = new THREE.Color(baseColorHex);
   ctx.fillStyle = `rgb(${Math.round(base.r * 255)}, ${Math.round(base.g * 255)}, ${Math.round(base.b * 255)})`;
   ctx.fillRect(0, 0, size, size);
+
+  // 면 전체를 채우는 워터마크 라벨 — 그리드/돌 가독성을 해치지 않도록 보드색 대비 살짝만
+  // 진하게/연하게(밝기 ±10%) 칠하고, 이후 그려지는 격자선·테두리가 그 위에 덮인다.
+  const hsl = { h: 0, s: 0, l: 0 };
+  base.getHSL(hsl);
+  const wmLightness = hsl.l < 0.5 ? Math.min(1, hsl.l + 0.1) : Math.max(0, hsl.l - 0.1);
+  const wmColor = new THREE.Color().setHSL(hsl.h, hsl.s, wmLightness);
+  ctx.fillStyle = `rgb(${Math.round(wmColor.r * 255)}, ${Math.round(wmColor.g * 255)}, ${Math.round(wmColor.b * 255)})`;
+  ctx.font = `bold ${Math.round(size * 0.72)}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(letter, size / 2, size / 2 + size * 0.02);
 
   // 은은한 비네트
   const grad = ctx.createRadialGradient(size / 2, size / 2, size * 0.1, size / 2, size / 2, size * 0.72);
@@ -141,30 +158,6 @@ function makeFaceTexture(baseColorHex) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   return tex;
-}
-
-function makeLabelSprite(letter) {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, size, size);
-  ctx.fillStyle = 'rgba(10,10,14,0.55)';
-  ctx.beginPath();
-  ctx.arc(size / 2, size / 2, size * 0.42, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#eef0f5';
-  ctx.font = 'bold 64px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(letter, size / 2, size / 2 + 4);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(0.6, 0.6, 1);
-  return sprite;
 }
 
 // ---- 벡터 헬퍼: topology의 {x,y,z} → THREE.Vector3 ----
@@ -236,7 +229,7 @@ for (const face of ALL_FACES) {
 
   const plateGeo = new THREE.PlaneGeometry(6, 6);
   const plateMat = new THREE.MeshStandardMaterial({
-    map: makeFaceTexture(FACE_COLORS[face]),
+    map: makeFaceTexture(FACE_COLORS[face], FACE_LETTERS[face]),
     roughness: 0.85,
     metalness: 0.02,
   });
@@ -246,12 +239,6 @@ for (const face of ALL_FACES) {
   plate.receiveShadow = true;
   plate.castShadow = true;
   cubeRoot.add(plate);
-
-  // 라벨: 면 안쪽 코너 근처(1,5)에 살짝 띄워서 배치.
-  const labelPos = toV3(topology.CellTo3D(face, 1, 5)).add(normal.clone().multiplyScalar(0.06));
-  const label = makeLabelSprite(FACE_LETTERS[face]);
-  label.position.copy(labelPos);
-  cubeRoot.add(label);
 
   // 셀 히트타깃 + 돌 메시(45칸/면, 코너 4칸 제외).
   for (let col = 0; col < N; col++) {
