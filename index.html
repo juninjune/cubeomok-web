@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>큐브 오목 (CubeOmok) — 웹 프로토타입</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #14161c;
+    --panel: rgba(24, 27, 35, 0.86);
+    --panel-border: rgba(255, 255, 255, 0.08);
+    --text: #eef0f5;
+    --text-dim: #9aa1b2;
+    --accent: #7aa2ff;
+    --black-stone: #17181c;
+    --white-stone: #f2f3f6;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow: hidden;
+  }
+  #app { position: relative; width: 100vw; height: 100vh; }
+  canvas { display: block; touch-action: none; }
+
+  .panel {
+    position: absolute;
+    background: var(--panel);
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    backdrop-filter: blur(6px);
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+  }
+
+  #hud {
+    top: 16px;
+    left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 220px;
+  }
+
+  #turn-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 15px;
+  }
+  #turn-stone {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--black-stone);
+    border: 1.5px solid #555;
+    box-shadow: inset 0 -2px 4px rgba(255,255,255,0.08);
+    flex-shrink: 0;
+  }
+  #turn-stone.white {
+    background: var(--white-stone);
+    border-color: #aaa;
+  }
+  #turn-label { font-weight: 600; }
+  #active-face-row { font-size: 13px; color: var(--text-dim); }
+  #active-face-row b { color: var(--accent); }
+
+  .btn-row { display: flex; gap: 8px; }
+  button {
+    font-family: inherit;
+    font-size: 13px;
+    padding: 8px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--panel-border);
+    background: #262a36;
+    color: var(--text);
+    cursor: pointer;
+    transition: background 0.15s ease, transform 0.05s ease;
+  }
+  button:hover:not(:disabled) { background: #323848; }
+  button:active:not(:disabled) { transform: scale(0.97); }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  details.rules {
+    font-size: 12.5px;
+    color: var(--text-dim);
+  }
+  details.rules summary {
+    cursor: pointer;
+    color: var(--text);
+    font-weight: 600;
+    margin-bottom: 4px;
+    user-select: none;
+  }
+  details.rules ul { margin: 6px 0 0; padding-left: 18px; }
+  details.rules li { margin-bottom: 4px; line-height: 1.4; }
+
+  #win-banner {
+    position: absolute;
+    top: 24px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-16px);
+    font-size: 22px;
+    font-weight: 700;
+    padding: 12px 28px;
+    border-radius: 14px;
+    background: rgba(24, 27, 35, 0.92);
+    border: 1px solid rgba(122, 162, 255, 0.5);
+    box-shadow: 0 0 32px rgba(122, 162, 255, 0.35);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.3s ease, transform 0.3s ease;
+    letter-spacing: 0.5px;
+  }
+  #win-banner.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  #toast {
+    position: absolute;
+    bottom: 28px;
+    left: 50%;
+    transform: translateX(-50%) translateY(8px);
+    background: rgba(24, 27, 35, 0.92);
+    border: 1px solid var(--panel-border);
+    border-radius: 10px;
+    padding: 10px 18px;
+    font-size: 13px;
+    color: var(--text);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+  }
+  #toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  #hint {
+    position: absolute;
+    bottom: 16px;
+    right: 16px;
+    font-size: 11.5px;
+    color: var(--text-dim);
+    text-align: right;
+    line-height: 1.5;
+  }
+</style>
+</head>
+<body>
+  <div id="app">
+    <div id="hud" class="panel">
+      <div id="turn-row">
+        <div id="turn-stone"></div>
+        <span id="turn-label">흑 차례</span>
+      </div>
+      <div id="active-face-row">착수 가능 면: <b id="active-face-name">F</b></div>
+      <div class="btn-row">
+        <button id="btn-undo">무르기</button>
+        <button id="btn-reset">초기화</button>
+      </div>
+      <details class="rules">
+        <summary>룰 안내</summary>
+        <ul>
+          <li>가로·세로·대각선 어느 방향으로든 <b>5개 이상</b> 연속이면 승리합니다 (자유 5목, 금수 없음).</li>
+          <li>착수는 항상 현재 <b>정면(윗면)</b>에만 가능합니다. 흑·백이 한 수씩(2수) 두면 다음 면으로 자동 회전합니다: F→R→B→L→U→D→F…</li>
+          <li>큐브 모서리(능선) 위 칸은 인접한 두 면이 같은 지점을 공유합니다 — 한쪽에 두면 반대쪽에서도 그 자리에 돌이 있는 것으로 처리됩니다.</li>
+        </ul>
+      </details>
+    </div>
+
+    <div id="win-banner"></div>
+    <div id="toast"></div>
+    <div id="hint">드래그: 시점 회전 · 휠: 줌 · 클릭: 착수</div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
