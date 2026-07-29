@@ -149,20 +149,21 @@ export class CubeTopology {
     return this._colAxis[face];
   }
 
+  /** 면의 코너 칸(= 큐브 꼭짓점 위) 여부. 착수는 가능하며, TryStep의 꼭짓점 통과 특례 대상. */
   IsCornerCell(col, row) {
     const n = this._n;
     return (col === 0 || col === n - 1) && (row === 0 || row === n - 1);
   }
 
+  // 코너 칸(꼭짓점)도 유효 — 3면이 공유하는 착수점이다 (공유 그룹은 GetSharedGroup).
   IsValidLocal(col, row) {
     const n = this._n;
     if (col < 0 || col >= n) return false;
     if (row < 0 || row >= n) return false;
-    return !this.IsCornerCell(col, row);
+    return true;
   }
 
-  // 면 + 로컬좌표 → 글로벌 인덱스 (코너칸은 인덱스 점유하되 무효 처리)
-  // 단순화 위해 N²칸 슬롯 그대로 두고, 코너 4칸은 Board에서 항상 0 유지.
+  // 면 + 로컬좌표 → 글로벌 인덱스 (N²칸 슬롯 그대로 사용)
   ToGlobalIndex(face, col, row) {
     const n = this._n;
     if (col < 0 || col >= n || row < 0 || row >= n) return -1;
@@ -178,21 +179,21 @@ export class CubeTopology {
   }
 
   /**
-   * (face,col,row)와 3D 위치가 동일한 "다른 면의 유효 셀"(엣지 짝)을 찾는다.
-   * 큐브 모서리 위 공유 교점은 두 면에 셀이 하나씩 있고 3D 좌표가 같다.
-   * 찾으면 { has: true, face, col, row }. 면 안쪽 셀(공유 아님)은 has:false.
+   * (face,col,row)와 3D 위치가 동일한 다른 면 셀 전부(공유 그룹의 나머지).
+   * 능선 칸 1개, 꼭짓점(코너) 칸 2개(3면 공유), 안쪽 칸 0개. [{face,col,row}, ...].
    * TryStep은 unfold 후 짝을 건너뛰므로 짝 계산에 쓸 수 없어, 3D 위치로 직접 매칭.
    */
-  TryGetSharedPair(face, col, row) {
+  GetSharedGroup(face, col, row) {
     this.Ensure();
+    const out = [];
 
-    // 가장자리 셀만 짝이 있을 수 있다 (안쪽/코너/범위 밖은 즉시 탈락).
-    if (!this.IsValidLocal(col, row)) return { has: false, face: -1, col: -1, row: -1 };
+    // 가장자리 셀만 짝이 있을 수 있다 (안쪽/범위 밖은 즉시 탈락).
+    if (!this.IsValidLocal(col, row)) return out;
     const n = this._n;
     const onEdge = col === 0 || col === n - 1 || row === 0 || row === n - 1;
-    if (!onEdge) return { has: false, face: -1, col: -1, row: -1 };
+    if (!onEdge) return out;
 
-    // 가장자리 셀은 큐브 모서리 위에 있어 정확히 두 면의 평면에 동시에 속한다.
+    // 가장자리 셀은 큐브 모서리(또는 꼭짓점) 위에 있어 여러 면의 평면에 동시에 속한다.
     // 내 면이 아닌 그 평면(법선 성분 = +R)의 면에서 (col,row)를 역산하면 짝이다.
     const v = this.CellTo3D(face, col, row);
     for (let f = 0; f < FACE_COUNT; f++) {
@@ -202,9 +203,19 @@ export class CubeTopology {
       const c = roundToInt(dotV(d, this._colAxis[f]));
       const r = roundToInt(dotV(d, this._rowAxis[f]));
       if (!this.IsValidLocal(c, r)) continue;
-      return { has: true, face: f, col: c, row: r };
+      out.push({ face: f, col: c, row: r });
     }
-    return { has: false, face: -1, col: -1, row: -1 };
+    return out;
+  }
+
+  /**
+   * 하위 호환 편의: 공유 그룹의 첫 짝 하나. 능선 칸(짝 1개)에는 그대로 쓸 수 있지만
+   * 꼭짓점 칸은 짝이 2개라 GetSharedGroup을 써야 한다.
+   */
+  TryGetSharedPair(face, col, row) {
+    const g = this.GetSharedGroup(face, col, row);
+    if (g.length === 0) return { has: false, face: -1, col: -1, row: -1 };
+    return { has: true, face: g[0].face, col: g[0].col, row: g[0].row };
   }
 
   // 큐브 표면 3D 점 → (face, col, row). 절댓값 최대 컴포넌트로 면 결정.
@@ -226,10 +237,10 @@ export class CubeTopology {
 
   /**
    * (face,col,row)에서 (dCol,dRow) 방향으로 한 칸 step.
-   * - 면 안: 같은 면, 좌표/방향 그대로
+   * - 면 안: 같은 면, 좌표/방향 그대로 (꼭짓점 칸 착지 포함)
    * - 한 축만 면경계 횡단: 인접 면으로 좌표·방향 변환 (큐브 표면 unfold)
-   * - 두 축 동시 횡단(꼭짓점 향함): 라인 종료
-   * - 도착 칸이 코너 또는 무효: 라인 종료
+   * - 꼭짓점 칸에서 면 밖으로: 대칭 측지선 통과 (_StepThroughVertex)
+   * - 격자 라인이 아닌 방향/무효 착지: 라인 종료
    * 반환: { ok, face, col, row, dCol, dRow }
    */
   TryStep(face, col, row, dCol, dRow) {
@@ -244,11 +255,17 @@ export class CubeTopology {
     const rowOut = tr < 0 || tr >= n;
 
     if (!colOut && !rowOut) {
-      if (this.IsCornerCell(tc, tr)) return fail;
       return { ok: true, face, col: tc, row: tr, dCol, dRow };
     }
 
-    if (colOut && rowOut) return fail; // 꼭짓점 향함
+    // 꼭짓점 칸에서 면 밖으로 나가는 스텝: 아래의 일반 unfold는 같은 물리적
+    // (점, 방향)이라도 소스 면 좌표계에 따라 다른 칸에 착지해(프레임 의존) 쓸 수 없다.
+    // 좌표계 무관하게 정의되는 대칭 측지선 규칙으로 처리한다.
+    if (this.IsCornerCell(col, row)) {
+      return this._StepThroughVertex(face, col, row, dCol, dRow);
+    }
+
+    if (colOut && rowOut) return fail; // 코너 아닌 칸에선 도달 불가 — 안전용
 
     // 가상 3D 위치 (면 좌표계에서 일단 면 밖으로 나간 위치)
     const pV = addV(
@@ -307,5 +324,65 @@ export class CubeTopology {
     const ndr = roundToInt(dotV(newDir3D, this._rowAxis[nf]));
 
     return { ok: true, face: nf, col: nc, row: nr, dCol: ndc, dRow: ndr };
+  }
+
+  /**
+   * 꼭짓점 통과 스텝 — 대칭 측지선 규칙.
+   *
+   * 꼭짓점 주변 표면각은 270°(면 3개 × 90°)라 유클리드적 "직진"이 없다. 유일하게
+   * 좌표계 무관한 연속은 진행 방향 양쪽으로 표면각을 135°씩 똑같이 가르는 대칭
+   * 측지선이고, 격자 라인에 적용하면 다음 페어링이 나온다:
+   *
+   *   꼭짓점의 브랜치 6개 = 능선 3개(각 축 방향 모서리) + 면 대각 3개(능선 두 개의 합)
+   *   축 k 능선 r_k  ↔  법선이 축 k인 면의 대각(r_i + r_j)     (대합 — 역방향도 동일)
+   *
+   * 즉 능선을 따라 꼭짓점에 도달한 라인은 반대편 면의 대각선으로 꺾여 이어지고,
+   * 면 대각선으로 도달한 라인은 반대편 능선으로 이어진다. 진행 방향의 역(-d3)이
+   * 브랜치와 일치할 때만 라인 연속이며, 일치하지 않는 방향(소스 면 좌표계의
+   * (−1,+1)류 — 도착 라인이 존재하지 않는 방향)은 라인 종료다. 걸음 간격은 통과
+   * 지점에서 1↔√2로 바뀐다(설계 선택 — 5목은 거리 아닌 개수 기준).
+   */
+  _StepThroughVertex(face, col, row, dCol, dRow) {
+    const fail = { ok: false, face: -1, col: -1, row: -1, dCol: 0, dRow: 0 };
+    const v = this.CellTo3D(face, col, row); // 꼭짓점 (±R,±R,±R)
+    const R = this._R;
+
+    // 축별 능선 브랜치: 꼭짓점에서 표면 안쪽으로 들어가는 세 모서리 방향.
+    const rx = vec3(v.x > 0 ? -1 : 1, 0, 0);
+    const ry = vec3(0, v.y > 0 ? -1 : 1, 0);
+    const rz = vec3(0, 0, v.z > 0 ? -1 : 1);
+    const pairs = [
+      { arrive: rx, exit: addV(ry, rz) }, // x축 능선 ↔ 법선 x면의 대각
+      { arrive: ry, exit: addV(rx, rz) },
+      { arrive: rz, exit: addV(rx, ry) },
+      { arrive: addV(ry, rz), exit: rx },
+      { arrive: addV(rx, rz), exit: ry },
+      { arrive: addV(rx, ry), exit: rz },
+    ];
+
+    const d3 = addV(scaleV(this._colAxis[face], dCol), scaleV(this._rowAxis[face], dRow));
+    let exit = null;
+    for (const p of pairs) {
+      if (p.arrive.x === -d3.x && p.arrive.y === -d3.y && p.arrive.z === -d3.z) {
+        exit = p.exit;
+        break;
+      }
+    }
+    if (exit === null) return fail; // 꼭짓점을 지나는 격자 라인이 아닌 방향
+
+    // 착지점 = 꼭짓점 + 출구 브랜치 한 걸음. 능선 착지는 두 면이 공유하는 짝 칸이라
+    // 첫 번째로 매칭되는 면을 대표로 반환한다(셀 값은 Board가 그룹 동기화).
+    const q = addV(v, exit);
+    for (let f = 0; f < FACE_COUNT; f++) {
+      if (Math.abs(dotV(q, this._normal[f]) - R) > 0.01) continue;
+      const d = subV(q, this._origin[f]);
+      const nc = roundToInt(dotV(d, this._colAxis[f]));
+      const nr = roundToInt(dotV(d, this._rowAxis[f]));
+      if (!this.IsValidLocal(nc, nr)) continue;
+      const ndc = roundToInt(dotV(exit, this._colAxis[f]));
+      const ndr = roundToInt(dotV(exit, this._rowAxis[f]));
+      return { ok: true, face: f, col: nc, row: nr, dCol: ndc, dRow: ndr };
+    }
+    return fail;
   }
 }

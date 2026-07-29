@@ -158,18 +158,20 @@ export class Board {
     if (idx < 0) return false;
     if (this._cells[idx] !== EMPTY) return false;
 
-    // 엣지 공유: 큐브 모서리를 사이에 둔 짝 셀은 같은 물리적 교점이다.
-    // 짝 셀이 이미 차 있으면(=시각적으로 그 자리에 돌이 있으면) 착수 불가.
-    const pair = this.TryGetEdgePair(face, col, row);
-    let pIdx = -1;
-    if (pair.has) {
-      pIdx = this._topology.ToGlobalIndex(pair.face, pair.col, pair.row);
-      if (pIdx >= 0 && this._cells[pIdx] !== EMPTY) return false;
+    // 공유 그룹: 능선 칸(2면 공유)과 꼭짓점 칸(3면 공유)은 같은 물리적 교점이다.
+    // 그룹의 어느 셀이든 이미 차 있으면(=그 자리에 돌이 있으면) 착수 불가.
+    const group = this.GetSharedGroup(face, col, row);
+    const groupIdxs = [];
+    for (const g of group) {
+      const pIdx = this._topology.ToGlobalIndex(g.face, g.col, g.row);
+      if (pIdx < 0) continue;
+      if (this._cells[pIdx] !== EMPTY) return false;
+      groupIdxs.push(pIdx);
     }
 
     this._cells[idx] = color;
-    // 짝 셀에도 같은 색을 기록해 두 인덱스를 하나의 교점으로 동기화.
-    if (pair.has && pIdx >= 0) this._cells[pIdx] = color;
+    // 그룹 셀 전부에 같은 색을 기록해 여러 인덱스를 하나의 교점으로 동기화.
+    for (const pIdx of groupIdxs) this._cells[pIdx] = color;
 
     // 무르기용 이력 기록 (착수한 쪽 인덱스만; 짝은 무르기 시 재계산).
     if (this._historyCount < this._history.length) this._history[this._historyCount++] = idx;
@@ -203,30 +205,28 @@ export class Board {
   }
 
   /**
-   * (face,col,row)가 모서리 공유 셀이면, 같은 물리적 교점인 인접 면의 짝 셀을 돌려준다.
-   * 3D 위치가 동일한 다른 면 셀을 찾는다(CubeTopology.TryGetSharedPair).
-   * 면 안쪽 셀은 짝 없음 → has:false.
+   * (face,col,row)와 같은 물리적 교점인 다른 면 셀 목록 (능선 1개 / 꼭짓점 2개 / 안쪽 0개).
+   * CubeTopology.GetSharedGroup 위임.
    */
-  TryGetEdgePair(face, col, row) {
-    return this._topology.TryGetSharedPair(face, col, row);
+  GetSharedGroup(face, col, row) {
+    return this._topology.GetSharedGroup(face, col, row);
   }
 
   /**
-   * 이 셀이 돌 "표시"를 담당하는지. 엣지 짝(같은 3D 교점의 두 셀)은 글로벌
-   * 인덱스가 작은 쪽 하나만 돌을 그린다 — 누가/어느 좌표로 착수했든 모든
-   * 클라이언트에서 동일하게 결정되도록. 두 셀은 같은 위치라 시각 결과는 같다.
+   * 이 셀이 돌 "표시"를 담당하는지. 공유 그룹(같은 3D 교점의 셀들 — 능선 2개,
+   * 꼭짓점 3개)은 글로벌 인덱스가 가장 작은 쪽 하나만 돌을 그린다 — 누가/어느
+   * 좌표로 착수했든 모든 클라이언트에서 동일하게 결정되도록. 시각 결과는 같다.
    */
   IsDisplayCell(face, col, row) {
     this.Ensure();
     const idx = this._topology.ToGlobalIndex(face, col, row);
     if (idx < 0) return false;
-    const pair = this._topology.TryGetSharedPair(face, col, row);
-    if (!pair.has) {
-      return true; // 짝 없음(안쪽 셀) → 항상 표시 담당
+    const group = this._topology.GetSharedGroup(face, col, row);
+    for (const g of group) {
+      const pIdx = this._topology.ToGlobalIndex(g.face, g.col, g.row);
+      if (pIdx >= 0 && pIdx < idx) return false;
     }
-    const pIdx = this._topology.ToGlobalIndex(pair.face, pair.col, pair.row);
-    if (pIdx < 0) return true;
-    return idx < pIdx;
+    return true;
   }
 
   Clear() {
@@ -271,10 +271,9 @@ export class Board {
     const undoneColor = this._cells[idx];
     this._cells[idx] = EMPTY;
 
-    // 착수 시 짝 셀에도 색을 기록했으므로(_placeInternal) 짝도 함께 비운다.
-    const pair = this.TryGetEdgePair(face, col, row);
-    if (pair.has) {
-      const pIdx = this._topology.ToGlobalIndex(pair.face, pair.col, pair.row);
+    // 착수 시 공유 그룹 전체에 색을 기록했으므로(_placeInternal) 그룹도 함께 비운다.
+    for (const g of this.GetSharedGroup(face, col, row)) {
+      const pIdx = this._topology.ToGlobalIndex(g.face, g.col, g.row);
       if (pIdx >= 0) this._cells[pIdx] = EMPTY;
     }
 

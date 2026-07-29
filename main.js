@@ -387,9 +387,10 @@ const whiteWinMat = new THREE.MeshStandardMaterial({
 });
 
 const stoneGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.16, 24);
-// 히트 디스크 반경: 바깥 링 셀은 능선으로 말려들며 이웃과의 간격이 1.0 → 약 0.78로 좁아진다.
-// 디스크가 겹치면 어느 칸이 잡힐지 애매해지므로 그 절반(0.39)보다 작게 잡는다.
-const hitGeo = new THREE.CircleGeometry(0.38, 16);
+// 히트 디스크 반경: 라운드 투영으로 바깥 링 셀 간격은 약 0.78, 꼭짓점(구면 코너)과
+// 이웃 능선 셀 간격은 최소 0.6412까지 좁아진다(전 크기 공통 — 필렛이 로컬 고정이라).
+// 디스크가 겹치면 어느 칸이 잡힐지 애매해지므로 그 절반(0.32)보다 작게 잡는다.
+const hitGeo = new THREE.CircleGeometry(0.31, 16);
 const hitMat = new THREE.MeshBasicMaterial({ visible: false });
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
@@ -440,8 +441,9 @@ function buildCube(gridN) {
     plateMeshes.push(plate);
     cubeDisposables.push(faceTex, plateMat, plateGeo);
 
-    // 셀 히트타깃 + 돌 메시(코너 4칸 제외). 둘 다 라운드 표면 위로 투영하고,
-    // 그 지점의 필렛 법선을 따라 세운다 — 능선 칸은 45° 기울어 라운드 위에 앉는다.
+    // 셀 히트타깃 + 돌 메시(꼭짓점 코너 칸 포함 — 3면이 같은 점에 하나씩 만들고
+    // IsDisplayCell이 하나만 표시). 둘 다 라운드 표면 위로 투영하고, 그 지점의 필렛
+    // 법선을 따라 세운다 — 능선 칸은 45°, 꼭짓점 칸은 구면 코너 법선으로 기운다.
     const hits = cellHitsByFace.get(face);
     for (let col = 0; col < n; col++) {
       for (let row = 0; row < n; row++) {

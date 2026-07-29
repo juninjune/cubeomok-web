@@ -114,7 +114,9 @@ test('Topology_Step_PreservesNeighborDistance (8방향 거리 불변식)', () =>
           const s = topo.TryStep(f, c, r, dc8[k], dr8[k]);
           if (!s.ok) continue;
           const dist = distanceV(cur, topo.CellTo3D(s.face, s.col, s.row));
-          const expect = dc8[k] !== 0 && dr8[k] !== 0 ? 1.41421356 : 1.0;
+          // 기대 거리는 "반환된" 방향 기준 — 꼭짓점 통과에서 능선↔대각으로 꺾이며
+          // 걸음이 1↔√2로 전환되는 것이 규칙이다(면 경계 unfold는 유형 보존).
+          const expect = s.dCol !== 0 && s.dRow !== 0 ? 1.41421356 : 1.0;
           assertTrue(
             Math.abs(dist - expect) < 0.01,
             `TryStep 거리 불변식 위반: F${f}(${c},${r})+(${dc8[k]},${dr8[k]}) dist=${dist} expect=${expect}`
@@ -171,21 +173,68 @@ test('Step_CrossesFtoU_OnTopEdge', () => {
 });
 
 // ============================================================
-// 3. CubeTopology — 코너 라인 종료
+// 3. CubeTopology — 꼭짓점(코너 칸) 착지/통과 (대칭 측지선)
 // ============================================================
 
-console.log('\n[3] 코너 라인 종료');
+console.log('\n[3] 꼭짓점 착지/통과');
 
-test('Step_TowardCorner_ReturnsFalse', () => {
+test('Step_IntoCorner_Lands', () => {
   const topo = new CubeTopology();
   const s = topo.TryStep(FACE_F, 1, 1, -1, -1);
-  assertFalse(s.ok, '코너 칸으로 향하면 라인 종료해야 한다');
+  assertTrue(s.ok, '꼭짓점 칸 착지는 유효');
+  assertEqual(s.face, FACE_F);
+  assertEqual(s.col, 0);
+  assertEqual(s.row, 0);
 });
 
-test('Step_DiagonalOffCornerEdge_TwoAxisOut_ReturnsFalse', () => {
+test('Step_VertexPassThrough_RidgeToDiagonal', () => {
+  // F/D 능선을 따라 꼭짓점 F(0,0)=(-3,-3,3)에 도달한 라인 → 반대편 L 면의 대각선으로.
   const topo = new CubeTopology();
-  const s = topo.TryStep(FACE_F, 5, 5, 1, 1); // (6,6)은 코너
-  assertFalse(s.ok);
+  const s = topo.TryStep(FACE_F, 0, 0, -1, 0);
+  assertTrue(s.ok);
+  assertEqual(s.face, FACE_L, '능선 도착 라인은 반대편 면 대각으로');
+  assertEqual(s.col, 5);
+  assertEqual(s.row, 1);
+  assertEqual(s.dCol, -1);
+  assertEqual(s.dRow, 1);
+});
+
+test('Step_VertexPassThrough_DiagonalToRidge', () => {
+  // F 대각선으로 꼭짓점 도달 → 반대편 L/D 능선으로 (걸음 √2→1 전환).
+  const topo = new CubeTopology();
+  const s = topo.TryStep(FACE_F, 0, 0, -1, -1);
+  assertTrue(s.ok);
+  assertEqual(s.face, FACE_L, '대각 도착 라인은 반대편 능선으로 (대표 면 = 첫 매칭)');
+  assertEqual(s.col, 5);
+  assertEqual(s.row, 0);
+  assertEqual(s.dCol, -1);
+  assertEqual(s.dRow, 0);
+});
+
+test('Step_VertexPassThrough_IsFrameIndependent', () => {
+  // 같은 물리적 라인(F/D 능선 도착 → L 대각 출구)을 꼭짓점의 두 좌표계로 걸어도
+  // 같은 3D 지점에 착지해야 한다. (일반 unfold를 코너에 쓰면 여기가 어긋난다.)
+  const topo = new CubeTopology();
+  const a = topo.TryStep(FACE_F, 0, 0, -1, 0); // F 좌표계 — 3D 방향 (-1,0,0)
+  const b = topo.TryStep(FACE_D, 0, 6, -1, 0); // D 좌표계 — 같은 3D 방향
+  assertTrue(a.ok && b.ok);
+  const pa = topo.CellTo3D(a.face, a.col, a.row);
+  const pb = topo.CellTo3D(b.face, b.col, b.row);
+  assertTrue(distanceV(pa, pb) < 0.001, '두 좌표계의 착지점 3D 일치');
+
+  // 역방향(L 대각 도착 라인)은 F/D 능선으로 나가야 한다 — 페어링은 대합.
+  const w = topo.TryStep(FACE_L, 6, 0, 1, -1);
+  assertTrue(w.ok);
+  assertEqual(w.face, FACE_F);
+  assertEqual(w.col, 1);
+  assertEqual(w.row, 0);
+});
+
+test('Step_VertexDeadDirection_Fails', () => {
+  // 꼭짓점을 지나는 격자 라인이 존재하지 않는 방향(면 좌표계의 (−1,+1)류) → 라인 종료.
+  const topo = new CubeTopology();
+  assertFalse(topo.TryStep(FACE_F, 0, 0, -1, 1).ok);
+  assertFalse(topo.TryStep(FACE_F, 0, 0, 1, -1).ok);
 });
 
 // ============================================================
@@ -209,25 +258,32 @@ test('SharedPair_FR_IsSymmetric', () => {
   assertEqual(p2.row, 3);
 });
 
-test('SharedPair_AllEdgeCells_AreSymmetric', () => {
+test('SharedGroup_AllCells_SizeAndMutualSymmetry', () => {
+  // 그룹 크기: 꼭짓점 2(3면 공유), 능선 1, 안쪽 0. 그룹 멤버끼리는 서로를 포함하고
+  // 3D 좌표가 일치해야 한다.
   const topo = new CubeTopology();
   let checked = 0;
   for (let f = 0; f < 6; f++) {
     for (let c = 0; c < N; c++) {
       for (let r = 0; r < N; r++) {
-        if (!topo.IsValidLocal(c, r)) continue;
-        const p1 = topo.TryGetSharedPair(f, c, r);
-        if (!p1.has) continue;
-        const p2 = topo.TryGetSharedPair(p1.face, p1.col, p1.row);
-        assertTrue(p2.has, `짝의 짝이 없음: F${f}(${c},${r}) -> F${p1.face}(${p1.col},${p1.row})`);
-        assertEqual(p2.face, f, `대칭성 위반(face): F${f}(${c},${r})`);
-        assertEqual(p2.col, c, `대칭성 위반(col): F${f}(${c},${r})`);
-        assertEqual(p2.row, r, `대칭성 위반(row): F${f}(${c},${r})`);
-        checked++;
+        const g = topo.GetSharedGroup(f, c, r);
+        const corner = topo.IsCornerCell(c, r);
+        const onEdge = c === 0 || c === N - 1 || r === 0 || r === N - 1;
+        assertEqual(g.length, corner ? 2 : onEdge ? 1 : 0, `그룹 크기: F${f}(${c},${r})`);
+        const p0 = topo.CellTo3D(f, c, r);
+        for (const m of g) {
+          assertTrue(distanceV(p0, topo.CellTo3D(m.face, m.col, m.row)) < 0.001, `3D 불일치: F${f}(${c},${r})`);
+          const back = topo.GetSharedGroup(m.face, m.col, m.row);
+          assertTrue(
+            back.some((x) => x.face === f && x.col === c && x.row === r),
+            `상호 대칭 위반: F${f}(${c},${r}) <-> F${m.face}(${m.col},${m.row})`
+          );
+          checked++;
+        }
       }
     }
   }
-  assertTrue(checked > 0, '검증된 엣지 셀이 없음');
+  assertTrue(checked > 0, '검증된 공유 셀이 없음');
 });
 
 test('SharedPair_InnerCell_HasNoPair', () => {
@@ -248,9 +304,19 @@ test('Board_PlaceThenGet_ReturnsColor', () => {
   assertEqual(board.GetCell(FACE_F, 3, 3), BLACK);
 });
 
-test('Board_PlaceOnCorner_Fails', () => {
+test('Board_PlaceOnVertex_SyncsTriple', () => {
+  // 꼭짓점 F(0,0)=L(6,0)=D(0,6)은 3면이 공유하는 하나의 착수점.
   const { board } = freshGame();
-  assertFalse(board.TryPlaceIgnoringActiveFace(FACE_F, 0, 0, BLACK), '코너 칸은 착수 불가');
+  assertTrue(board.TryPlaceIgnoringActiveFace(FACE_F, 0, 0, BLACK), '꼭짓점 착수 가능');
+  assertEqual(board.GetCell(FACE_L, 6, 0), BLACK, 'L 좌표로도 같은 돌');
+  assertEqual(board.GetCell(FACE_D, 0, 6), BLACK, 'D 좌표로도 같은 돌');
+  assertFalse(board.TryPlaceIgnoringActiveFace(FACE_D, 0, 6, WHITE), '찬 교점에 재착수 불가');
+  const disp = [
+    board.IsDisplayCell(FACE_F, 0, 0),
+    board.IsDisplayCell(FACE_L, 6, 0),
+    board.IsDisplayCell(FACE_D, 0, 6),
+  ];
+  assertEqual(disp.filter(Boolean).length, 1, '표시 담당은 3중 그룹에서 정확히 하나');
 });
 
 test('EdgePair_PlaceOnOneSide_BlocksOtherSide', () => {
@@ -684,7 +750,8 @@ test('VarSize_StepInvariants_AllSizes (가역성 + 거리 불변식 전수)', ()
             const s = topo.TryStep(f, c, r, dc8[k], dr8[k]);
             if (!s.ok) continue;
             const dist = distanceV(cur, topo.CellTo3D(s.face, s.col, s.row));
-            const expect = dc8[k] !== 0 && dr8[k] !== 0 ? 1.41421356 : 1.0;
+            // 반환된 방향 기준 (꼭짓점 통과 시 능선↔대각 1↔√2 전환이 규칙)
+            const expect = s.dCol !== 0 && s.dRow !== 0 ? 1.41421356 : 1.0;
             assertTrue(
               Math.abs(dist - expect) < 0.01,
               `N=${n} 거리 불변식 위반: F${f}(${c},${r})+(${dc8[k]},${dr8[k]}) dist=${dist}`
@@ -704,30 +771,31 @@ test('VarSize_StepInvariants_AllSizes (가역성 + 거리 불변식 전수)', ()
   }
 });
 
-test('VarSize_SharedPair_SymmetricAndComplete_AllSizes', () => {
+test('VarSize_SharedGroup_SymmetricAndComplete_AllSizes', () => {
   for (const n of [5, 6, 7, 8, 9]) {
     const topo = new CubeTopology(n);
-    let pairCount = 0;
+    let partnerCount = 0;
     for (let f = 0; f < 6; f++) {
       for (let c = 0; c < n; c++) {
         for (let r = 0; r < n; r++) {
-          if (!topo.IsValidLocal(c, r)) continue;
+          const g = topo.GetSharedGroup(f, c, r);
+          const corner = topo.IsCornerCell(c, r);
           const onEdge = c === 0 || c === n - 1 || r === 0 || r === n - 1;
-          const p1 = topo.TryGetSharedPair(f, c, r);
-          assertEqual(p1.has, onEdge, `N=${n}: 바깥 링 셀만 짝이 있어야 한다 F${f}(${c},${r})`);
-          if (!p1.has) continue;
-          pairCount++;
-          assertTrue(
-            distanceV(topo.CellTo3D(f, c, r), topo.CellTo3D(p1.face, p1.col, p1.row)) < 0.001,
-            `N=${n}: 짝 셀 3D 좌표 불일치 F${f}(${c},${r})`
-          );
-          const p2 = topo.TryGetSharedPair(p1.face, p1.col, p1.row);
-          assertTrue(p2.has && p2.face === f && p2.col === c && p2.row === r, `N=${n}: 대칭성 위반 F${f}(${c},${r})`);
+          assertEqual(g.length, corner ? 2 : onEdge ? 1 : 0, `N=${n}: 그룹 크기 F${f}(${c},${r})`);
+          const p0 = topo.CellTo3D(f, c, r);
+          for (const m of g) {
+            partnerCount++;
+            assertTrue(distanceV(p0, topo.CellTo3D(m.face, m.col, m.row)) < 0.001, `N=${n}: 3D 불일치 F${f}(${c},${r})`);
+            assertTrue(
+              topo.GetSharedGroup(m.face, m.col, m.row).some((x) => x.face === f && x.col === c && x.row === r),
+              `N=${n}: 상호 대칭 위반 F${f}(${c},${r})`
+            );
+          }
         }
       }
     }
-    // 면당 바깥 링 유효 셀 = 4(n-2)개, 6면 → 총 24(n-2) (각 셀이 정확히 짝 1개)
-    assertEqual(pairCount, 24 * (n - 2), `N=${n}: 엣지 짝 총수`);
+    // 면당 능선 칸 4(n-2)개×짝1 + 꼭짓점 칸 4개×짝2, 6면 → 24(n-2) + 48
+    assertEqual(partnerCount, 24 * (n - 2) + 48, `N=${n}: 공유 짝 총수`);
   }
 });
 
@@ -862,6 +930,98 @@ test('TurnMode_Alternate_ApplyMoveFollowsOrder', () => {
   assertTrue(board.ApplyMove(seq[1], 2, 3)); // 흑
   assertEqual(board.GetCell(seq[1], 2, 3), BLACK);
   assertEqual(board.NextColor(), BLACK, 'r2 선공은 흑');
+});
+
+// ============================================================
+// 13. 꼭짓점 통과 승리 (능선 ↔ 반대면 대각 페어링)
+// ============================================================
+
+console.log('\n[13] 꼭짓점 통과 승리');
+
+test('Vertex_Undo_ClearsTriple', () => {
+  const { board } = freshGame();
+  assertTrue(board.TryPlaceIgnoringActiveFace(FACE_L, 6, 0, BLACK), '꼭짓점을 L 좌표로 착수');
+  assertEqual(board.GetCell(FACE_F, 0, 0), BLACK);
+  assertTrue(board.UndoLast());
+  assertEqual(board.GetCell(FACE_F, 0, 0), 0, '무르기 시 3중 그룹 전부 비움');
+  assertEqual(board.GetCell(FACE_L, 6, 0), 0);
+  assertEqual(board.GetCell(FACE_D, 0, 6), 0);
+  assertTrue(board.TryPlaceIgnoringActiveFace(FACE_D, 0, 6, WHITE), '무른 꼭짓점에 다른 좌표로 재착수 가능');
+});
+
+test('Vertex_Win_RidgeThroughVertexToDiagonal', () => {
+  // F/L 능선 3 + 꼭짓점 + D 대각 1 = 5목. 페어링: F/L 능선 라인 ↔ D 면 대각.
+  const { board, win } = freshGame();
+  const cells = [
+    [FACE_F, 0, 3],
+    [FACE_F, 0, 2],
+    [FACE_F, 0, 1],
+    [FACE_F, 0, 0], // 꼭짓점
+    [FACE_D, 1, 5], // 꺾인 뒤 D 대각 첫 칸
+  ];
+  for (const [f, c, r] of cells) {
+    assertTrue(board.TryPlaceIgnoringActiveFace(f, c, r, BLACK), `착수 실패 F${f}(${c},${r})`);
+  }
+  assertTrue(board.IsGameOver(), '꼭짓점을 꺾어 지나는 5목 승리');
+  // 어느 돌 기준으로도, 어느 좌표계(짝 프레임)로도 인식되어야 한다.
+  assertTrue(win.CheckWin(FACE_D, 1, 5, BLACK), 'D 대각 끝 기준');
+  assertTrue(win.CheckWin(FACE_F, 0, 0, BLACK), '꼭짓점 기준');
+  assertTrue(win.CheckWin(FACE_L, 6, 2, BLACK), '능선 돌의 L 짝 좌표 기준');
+  // 하이라이트에 꼭짓점 3중 그룹 전부 포함
+  const topo2 = board.Topology;
+  assertTrue(board.IsInWinLine(topo2.ToGlobalIndex(FACE_F, 0, 0)));
+  assertTrue(board.IsInWinLine(topo2.ToGlobalIndex(FACE_L, 6, 0)));
+  assertTrue(board.IsInWinLine(topo2.ToGlobalIndex(FACE_D, 0, 6)));
+});
+
+test('Vertex_Win_DiagonalThroughVertexToRidge', () => {
+  // F 대각 2 + 꼭짓점 + L/D 능선 2 = 5목. 페어링: F 면 대각 라인 ↔ L/D 능선.
+  const { board, win } = freshGame();
+  const cells = [
+    [FACE_F, 2, 2],
+    [FACE_F, 1, 1],
+    [FACE_F, 0, 0], // 꼭짓점
+    [FACE_L, 5, 0], // 꺾인 뒤 L/D 능선
+    [FACE_L, 4, 0],
+  ];
+  for (const [f, c, r] of cells) {
+    assertTrue(board.TryPlaceIgnoringActiveFace(f, c, r, BLACK), `착수 실패 F${f}(${c},${r})`);
+  }
+  assertTrue(board.IsGameOver(), '대각→꼭짓점→능선 5목 승리');
+  assertTrue(win.CheckWin(FACE_F, 2, 2, BLACK), '대각 끝 기준');
+  assertTrue(win.CheckWin(FACE_L, 4, 0, BLACK), '능선 끝 기준');
+  assertTrue(win.CheckWin(FACE_D, 0, 5, BLACK), '능선 돌의 D 짝 좌표 기준');
+});
+
+test('Vertex_Win_FourIsNotWin', () => {
+  // 꼭짓점 포함 물리 4목은 승리가 아니어야 한다 (그룹 이중 카운트 금지).
+  const { board, win } = freshGame();
+  const cells = [
+    [FACE_F, 0, 2],
+    [FACE_F, 0, 1],
+    [FACE_F, 0, 0], // 꼭짓점
+    [FACE_D, 1, 5],
+  ];
+  for (const [f, c, r] of cells) board.TryPlaceIgnoringActiveFace(f, c, r, BLACK);
+  assertFalse(board.IsGameOver(), '물리 4목은 승리 아님');
+  assertFalse(win.CheckWin(FACE_F, 0, 0, BLACK));
+});
+
+test('Vertex_Win_DetectedWhenVertexPlacedViaOtherFrame', () => {
+  // 승리 수(꼭짓점)를 L 좌표계로 착수해도 같은 라인이 인식되어야 한다 — 프레임 무관.
+  const { board } = freshGame();
+  const cells = [
+    [FACE_F, 0, 3],
+    [FACE_F, 0, 2],
+    [FACE_F, 0, 1],
+    [FACE_D, 1, 5],
+    [FACE_L, 6, 0], // 꼭짓점을 L 좌표로 마지막에 착수 → 이 수로 승리 판정
+  ];
+  for (const [f, c, r] of cells) {
+    assertTrue(board.TryPlaceIgnoringActiveFace(f, c, r, BLACK), `착수 실패 F${f}(${c},${r})`);
+  }
+  assertTrue(board.IsGameOver(), 'L 좌표 착수로도 꼭짓점 통과 5목 인식');
+  assertEqual(board.Winner, BLACK);
 });
 
 // ============================================================

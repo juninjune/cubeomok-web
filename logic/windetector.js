@@ -4,9 +4,9 @@
 
 export const WIN_LENGTH = 5;
 
-// 승리 라인 버퍼 크기. 최장 연속 라인(큐브 한 바퀴 상한 4·(N-1), 최대 N=9 → 32칸)
-// + 엣지 짝 인덱스 여유.
-export const WIN_LINE_BUFFER = 64;
+// 승리 라인 버퍼 크기. 라인 걸음 상한(safety = 4N ≤ 36) × 칸당 최대 인덱스 3개
+// (꼭짓점 = 3면 공유) 여유. 꼭짓점을 꺾어 지나는 라인도 수용. 넘치면 하이라이트만 잘린다.
+export const WIN_LINE_BUFFER = 160;
 
 // 4 방향 (dCol, dRow) — 양방향 카운트하면 8방향 다 커버됨
 const DIR_COL = [1, 0, 1, -1];
@@ -98,15 +98,14 @@ export class WinDetector {
     }
   }
 
-  // 칸의 글로벌 인덱스 + (있으면) 엣지 짝 인덱스를 라인 버퍼에 추가.
-  // 능선 돌은 두 면의 셀이 같은 교점을 공유하므로 양쪽 다 하이라이트 대상.
+  // 칸의 글로벌 인덱스 + 공유 그룹 인덱스를 라인 버퍼에 추가.
+  // 능선 돌(2면)·꼭짓점 돌(3면)은 여러 셀이 같은 교점을 공유하므로 전부 하이라이트 대상.
   _addCellWithPair(f, c, r) {
     const idx = this._topology.ToGlobalIndex(f, c, r);
     if (idx >= 0 && this._winLineCount < WIN_LINE_BUFFER) this._winLine[this._winLineCount++] = idx;
 
-    const pair = this._topology.TryGetSharedPair(f, c, r);
-    if (pair.has) {
-      const pIdx = this._topology.ToGlobalIndex(pair.face, pair.col, pair.row);
+    for (const g of this._topology.GetSharedGroup(f, c, r)) {
+      const pIdx = this._topology.ToGlobalIndex(g.face, g.col, g.row);
       if (pIdx >= 0 && this._winLineCount < WIN_LINE_BUFFER) this._winLine[this._winLineCount++] = pIdx;
     }
   }
