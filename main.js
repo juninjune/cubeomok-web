@@ -5,6 +5,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 import { CubeTopology, FACE_F, FACE_B, FACE_L, FACE_R, FACE_U, FACE_D, N } from './logic/topology.js';
 import { Board, EMPTY, BLACK, WHITE } from './logic/board.js';
@@ -26,13 +27,15 @@ const FACE_NAMES_KO = {
   [FACE_U]: 'U (윗면)',
   [FACE_D]: 'D (아랫면)',
 };
+// 밝고 발랄한 파스텔 팔레트. 면끼리 색상환에서 충분히 벌려 두어(파랑/보라/민트/살구/
+// 레몬/라벤더) 회전 중에도 어느 면인지 색만으로 구분된다.
 const FACE_COLORS = {
-  [FACE_F]: 0x5d739e,
-  [FACE_B]: 0x8a5d9e,
-  [FACE_L]: 0x5d9e78,
-  [FACE_R]: 0x9e7d5d,
-  [FACE_U]: 0x9ea45d,
-  [FACE_D]: 0x6a6a75,
+  [FACE_F]: 0x7fa8ff,
+  [FACE_B]: 0xc98cf0,
+  [FACE_L]: 0x6fdcb0,
+  [FACE_R]: 0xffb066,
+  [FACE_U]: 0xf2e06a,
+  [FACE_D]: 0xaeb8d8,
 };
 const ALL_FACES = [FACE_F, FACE_B, FACE_L, FACE_R, FACE_U, FACE_D];
 
@@ -41,8 +44,27 @@ const ALL_FACES = [FACE_F, FACE_B, FACE_L, FACE_R, FACE_U, FACE_D];
 const app = document.getElementById('app');
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x14161c);
-scene.fog = new THREE.Fog(0x14161c, 18, 34);
+
+// 배경: 위는 맑은 하늘색, 아래는 따뜻한 크림색으로 떨어지는 세로 그라디언트.
+// 단색 어두운 배경이 전체를 칙칙하게 눌러서, 화면 자체를 밝은 쪽으로 끌어올린다.
+function makeSkyTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 4;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, 0, 256);
+  g.addColorStop(0, '#8fd0ff');
+  g.addColorStop(0.45, '#cfe6ff');
+  g.addColorStop(1, '#ffeede');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 4, 256);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+scene.background = makeSkyTexture();
+// 안개는 배경 밝은 쪽 색으로 맞추고 멀리 밀어 둔다 — 뿌옇게 덮지 않고 원경만 살짝 눕힌다.
+scene.fog = new THREE.Fog(0xdcecff, 26, 52);
 
 const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
 camera.position.set(7.5, 6.2, 9);
@@ -52,7 +74,17 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// 광량을 크게 올리면 하이라이트가 흰색으로 뭉개지므로 필름 톤매핑으로 받아낸다.
+// 노출은 밝기 전체를 한 번에 조절하는 손잡이 — 더 밝게/차분하게는 이 값부터.
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
 app.appendChild(renderer.domElement);
+
+// 환경맵(밝은 실내). "반짝반짝"의 핵심 — 방향광만으로는 점 하이라이트 하나뿐이지만,
+// 환경 반사가 있어야 돌·큐브 표면이 각도마다 다르게 빛나며 윤이 난다.
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+pmrem.dispose();
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
@@ -64,10 +96,12 @@ controls.update();
 
 // ---- 조명 + 바닥 (디오라마) ----
 
-scene.add(new THREE.HemisphereLight(0x9db4ff, 0x1a1712, 0.9));
-scene.add(new THREE.AmbientLight(0xffffff, 0.45));
+// 하늘색-크림색 반구광으로 바닥까지 띄우고, 환경맵이 이미 전방위를 채우므로
+// 앰비언트는 그림자만 살짝 열어 주는 정도로 남긴다(과하면 대비가 죽어 다시 밋밋해진다).
+scene.add(new THREE.HemisphereLight(0xcfe8ff, 0xffe2bd, 1.5));
+scene.add(new THREE.AmbientLight(0xffffff, 0.35));
 
-const keyLight = new THREE.DirectionalLight(0xfff2e0, 1.65);
+const keyLight = new THREE.DirectionalLight(0xfff6e8, 2.6);
 keyLight.position.set(6, 10, 5);
 keyLight.castShadow = true;
 keyLight.shadow.mapSize.set(1024, 1024);
@@ -80,12 +114,19 @@ keyLight.shadow.camera.bottom = -8;
 keyLight.shadow.bias = -0.0015;
 scene.add(keyLight);
 
-const rimLight = new THREE.DirectionalLight(0x7aa2ff, 0.55);
-rimLight.position.set(-6, 4, -6);
-scene.add(rimLight);
+// 서로 반대편에서 들어오는 컬러 림라이트 2개. 광택 있는 표면의 가장자리에
+// 청록/분홍 하이라이트가 얹혀 각도를 틀 때마다 색이 튀어 오른다.
+const rimCool = new THREE.DirectionalLight(0x74e4ff, 1.1);
+rimCool.position.set(-7, 3, -6);
+scene.add(rimCool);
+
+const rimWarm = new THREE.DirectionalLight(0xff9ec8, 0.9);
+rimWarm.position.set(5, -4, -7);
+scene.add(rimWarm);
 
 const floorGeo = new THREE.CircleGeometry(11, 48);
-const floorMat = new THREE.MeshStandardMaterial({ color: 0x1c1e26, roughness: 0.95, metalness: 0.0 });
+// 밝은 바닥 — 그림자가 새까맣게 뭉치지 않고 부드러운 회색으로 떨어진다.
+const floorMat = new THREE.MeshStandardMaterial({ color: 0xeaf0fb, roughness: 0.6, metalness: 0.05 });
 const floor = new THREE.Mesh(floorGeo, floorMat);
 floor.rotation.x = -Math.PI / 2;
 floor.position.y = -4.4;
@@ -127,15 +168,17 @@ function makeFaceTexture(baseColorHex, letter) {
   ctx.textBaseline = 'middle';
   ctx.fillText(letter, size / 2, size / 2 + size * 0.02);
 
-  // 은은한 비네트
-  const grad = ctx.createRadialGradient(size / 2, size / 2, size * 0.1, size / 2, size / 2, size * 0.72);
-  grad.addColorStop(0, 'rgba(255,255,255,0.05)');
-  grad.addColorStop(1, 'rgba(0,0,0,0.12)');
+  // 가운데를 희게 띄우는 광택(비네트를 어둡게 까는 대신 밝은 쪽으로 뒤집었다).
+  const grad = ctx.createRadialGradient(size * 0.38, size * 0.3, size * 0.05, size / 2, size / 2, size * 0.8);
+  grad.addColorStop(0, 'rgba(255,255,255,0.34)');
+  grad.addColorStop(0.55, 'rgba(255,255,255,0.08)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.06)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
-  // 7x7 격자선 (col=0..6, row=0..6 → 6등분선)
-  ctx.strokeStyle = 'rgba(20,20,25,0.55)';
+  // 7x7 격자선 (col=0..6, row=0..6 → 6등분선). 밝은 파스텔 위라 순검정 대신
+  // 남색 계열로 옅게 — 선이 튀지 않으면서 교점은 또렷하다.
+  ctx.strokeStyle = 'rgba(38,46,80,0.45)';
   ctx.lineWidth = 2.5;
   for (let i = 0; i <= 6; i++) {
     const t = (i / 6) * size;
@@ -149,10 +192,9 @@ function makeFaceTexture(baseColorHex, letter) {
     ctx.stroke();
   }
 
-  // 테두리
-  ctx.strokeStyle = 'rgba(10,10,12,0.7)';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(3, 3, size - 6, size - 6);
+  // 테두리는 그리지 않는다 — 바깥 격자선(t=0, t=size)이 곧 면의 경계이고, 라운드 처리 후
+  // 그 선은 모서리 능선 정중앙에 놓인다. 인접 면의 같은 선과 반쪽씩 만나 온전한 한 줄이 되므로,
+  // 여기에 테두리를 덧그리면 두 면 몫이 겹쳐 능선이 검은 띠로 뭉개지고 교점이 안 보인다.
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -194,70 +236,171 @@ function computeUpRotation(face) {
   return qTgt.clone().multiply(qCur.clone().invert());
 }
 
+// ---- 라운드 큐브 투영 ----
+//
+// 셀 격자는 -3..+3이라 바깥 링(col/row = 0 또는 6)이 정확히 큐브 모서리 선 위에 있다.
+// 그래서 각진 면 뒤에 라운드 박스를 덧대는 방식은 못 쓴다 — 그 셀들이 필렛 위로 떠버린다.
+// 대신 면 자체(플레이트·셀·돌)를 rounded-box 표면으로 투영한다:
+//   c = clamp(p, ±FLAT),  surface = c + r * normalize(p - c)
+// 안쪽 5x5 셀은 제자리에 있고 바깥 링만 모서리 필렛의 능선 정중앙(45°)으로 말려든다.
+// 인접 면의 짝 셀도 같은 점으로 투영되므로 능선에서 두 면이 정확히 맞물린다(코너의 3면도 동일).
+const CUBE_R = 3; // 큐브 중심 → 면까지 거리 (한 변 6)
+const EDGE_RADIUS = 0.9; // 모서리 필렛 반경. 키우면 더 둥글어진다 (1.0 초과 시 안쪽 셀까지 휘기 시작)
+const FLAT = CUBE_R - EDGE_RADIUS;
+
+// 각진 큐브 표면 위의 점 → 라운드 큐브 표면 위의 점 + 그 지점의 정확한(해석적) 법선.
+function roundProject(p) {
+  const c = new THREE.Vector3(
+    THREE.MathUtils.clamp(p.x, -FLAT, FLAT),
+    THREE.MathUtils.clamp(p.y, -FLAT, FLAT),
+    THREE.MathUtils.clamp(p.z, -FLAT, FLAT)
+  );
+  // 각진 큐브 표면 위 점은 최소 한 성분이 ±3이라 (p - c) 길이가 최소 EDGE_RADIUS — 0 나눗셈 없음.
+  const n = p.clone().sub(c).normalize();
+  return { pos: c.add(n.clone().multiplyScalar(EDGE_RADIUS)), normal: n };
+}
+
+// 플레이트 테셀레이션용 축 샘플값(-3..3). 평탄부는 성기게(어차피 평면), 필렛 구간은
+// 각도 균등(θ 0→45°, s = FLAT + r·tanθ)으로 촘촘히 뜬다.
+function axisSamples(filletSegs, flatSegs) {
+  const s = [];
+  for (let i = filletSegs; i >= 1; i--) {
+    s.push(-(FLAT + EDGE_RADIUS * Math.tan((Math.PI / 4) * (i / filletSegs))));
+  }
+  for (let i = 0; i <= flatSegs; i++) s.push(-FLAT + (2 * FLAT * i) / flatSegs);
+  for (let i = 1; i <= filletSegs; i++) {
+    s.push(FLAT + EDGE_RADIUS * Math.tan((Math.PI / 4) * (i / filletSegs)));
+  }
+  // tan(45°)의 부동소수 오차 보정 — 끝점이 정확히 ±3이어야 인접 면과 능선에서 맞물린다.
+  s[0] = -CUBE_R;
+  s[s.length - 1] = CUBE_R;
+  return s;
+}
+
+// 라운드 처리된 면 플레이트 지오메트리. 로컬 6x6 평면을 격자로 뜬 뒤 각 정점을 투영한다.
+// UV를 샘플값에서 그대로 뽑으므로(= CellTo3D와 같은 파라미터화) 격자선과 셀 위치가
+// 필렛 위에서도 자동으로 일치한다 — 격자가 라운드를 따라 휘어 감기고 교점은 제자리에 남는다.
+function buildFaceGeometry(normal, colAxis, rowAxis) {
+  const S = axisSamples(10, 4);
+  const n = S.length;
+  const positions = [];
+  const normals = [];
+  const uvs = [];
+  const indices = [];
+
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const p = normal
+        .clone()
+        .multiplyScalar(CUBE_R)
+        .addScaledVector(colAxis, S[i])
+        .addScaledVector(rowAxis, S[j]);
+      const r = roundProject(p);
+      positions.push(r.pos.x, r.pos.y, r.pos.z);
+      normals.push(r.normal.x, r.normal.y, r.normal.z);
+      uvs.push((S[i] + CUBE_R) / (CUBE_R * 2), (S[j] + CUBE_R) / (CUBE_R * 2));
+    }
+  }
+  // (colAxis, rowAxis, normal)이 우수계라 이 순서가 바깥에서 봤을 때 CCW(정면).
+  for (let j = 0; j < n - 1; j++) {
+    for (let i = 0; i < n - 1; i++) {
+      const a = j * n + i;
+      indices.push(a, a + 1, a + n + 1, a, a + n + 1, a + n);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
 // ---- 면 플레이트 + 라벨 + 셀 히트타깃 생성 ----
 
-const cellHitMeshes = []; // 레이캐스트 대상 (userData: {face,col,row})
+const cellHitsByFace = new Map(ALL_FACES.map((f) => [f, []])); // 면별 레이캐스트 대상 (userData: {face,col,row})
+const plateMeshes = []; // 차폐 판정용 (반대편에서 큐브를 뚫고 클릭하는 것 방지)
 const stoneMeshByIndex = new Map(); // globalIndex -> Mesh
 
-const blackStoneMat = new THREE.MeshStandardMaterial({ color: 0x17181c, roughness: 0.35, metalness: 0.05 });
-const whiteStoneMat = new THREE.MeshStandardMaterial({ color: 0xf2f3f6, roughness: 0.35, metalness: 0.05 });
+// 돌은 유약 바른 바둑알처럼 — 거칠기를 확 낮추고 환경 반사를 강하게 받게 한다.
+// 검은 돌은 특히 반사가 유일한 형태 단서라, 광택이 없으면 밝은 배경에서 그냥 검은 원판이 된다.
+const blackStoneMat = new THREE.MeshStandardMaterial({
+  color: 0x1d2028,
+  roughness: 0.08,
+  metalness: 0.2,
+  envMapIntensity: 1.6,
+});
+const whiteStoneMat = new THREE.MeshStandardMaterial({
+  color: 0xfcfdff,
+  roughness: 0.06,
+  metalness: 0.1,
+  envMapIntensity: 1.4,
+});
 const blackWinMat = new THREE.MeshStandardMaterial({
-  color: 0x17181c,
-  roughness: 0.25,
+  color: 0x1d2028,
+  roughness: 0.08,
+  metalness: 0.2,
+  envMapIntensity: 1.6,
   emissive: 0xffcf5c,
-  emissiveIntensity: 0.75,
+  emissiveIntensity: 0.9,
 });
 const whiteWinMat = new THREE.MeshStandardMaterial({
-  color: 0xf2f3f6,
-  roughness: 0.25,
+  color: 0xfcfdff,
+  roughness: 0.06,
+  metalness: 0.1,
+  envMapIntensity: 1.4,
   emissive: 0xffcf5c,
-  emissiveIntensity: 0.65,
+  emissiveIntensity: 0.8,
 });
 
 const stoneGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.16, 24);
-const hitGeo = new THREE.CircleGeometry(0.4, 16);
+// 히트 디스크 반경: 바깥 링 셀은 능선으로 말려들며 이웃과의 간격이 1.0 → 약 0.78로 좁아진다.
+// 디스크가 겹치면 어느 칸이 잡힐지 애매해지므로 그 절반(0.39)보다 작게 잡는다.
+const hitGeo = new THREE.CircleGeometry(0.38, 16);
 const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+const AXIS_Y = new THREE.Vector3(0, 1, 0);
+const AXIS_Z = new THREE.Vector3(0, 0, 1);
 
 for (const face of ALL_FACES) {
   const normal = toV3(topology.FaceNormal(face));
   const colAxis = toV3(topology.FaceColAxis(face));
-
-  // 면 플레이트: PlaneGeometry 로컬 X=colAxis, Y=rowAxis, Z=normal 로 정렬.
   // topology는 rowAxis를 직접 노출하지 않으므로 CellTo3D(0,0)→(0,1) 차분으로 역산한다.
-  const realRowAxis = deriveRowAxis(face);
-  const plateQuat = quaternionFromBasis(colAxis, realRowAxis, normal);
+  const rowAxis = deriveRowAxis(face);
 
-  const plateGeo = new THREE.PlaneGeometry(6, 6);
+  // 큐브 표면도 살짝 유약을 먹여 라운드 모서리를 따라 하이라이트가 흐르게 한다.
   const plateMat = new THREE.MeshStandardMaterial({
     map: makeFaceTexture(FACE_COLORS[face], FACE_LETTERS[face]),
-    roughness: 0.85,
-    metalness: 0.02,
+    roughness: 0.32,
+    metalness: 0.06,
+    envMapIntensity: 0.9,
   });
-  const plate = new THREE.Mesh(plateGeo, plateMat);
-  plate.quaternion.copy(plateQuat);
-  plate.position.copy(normal.clone().multiplyScalar(3));
+  // 지오메트리를 큐브 로컬 좌표로 직접 굽는다(라운드 투영이 로컬 기준) — 별도 회전/이동 없음.
+  const plate = new THREE.Mesh(buildFaceGeometry(normal, colAxis, rowAxis), plateMat);
   plate.receiveShadow = true;
   plate.castShadow = true;
   cubeRoot.add(plate);
+  plateMeshes.push(plate);
 
-  // 셀 히트타깃 + 돌 메시(45칸/면, 코너 4칸 제외).
+  // 셀 히트타깃 + 돌 메시(45칸/면, 코너 4칸 제외). 둘 다 라운드 표면 위로 투영하고,
+  // 그 지점의 필렛 법선을 따라 세운다 — 능선 칸은 45° 기울어 라운드 위에 앉는다.
+  const hits = cellHitsByFace.get(face);
   for (let col = 0; col < N; col++) {
     for (let row = 0; row < N; row++) {
       if (!topology.IsValidLocal(col, row)) continue;
-      const pos = toV3(topology.CellTo3D(face, col, row));
+      const { pos, normal: cellNormal } = roundProject(toV3(topology.CellTo3D(face, col, row)));
 
       const hit = new THREE.Mesh(hitGeo, hitMat);
-      hit.quaternion.copy(plateQuat);
-      hit.position.copy(pos.clone().add(normal.clone().multiplyScalar(0.03)));
+      hit.quaternion.setFromUnitVectors(AXIS_Z, cellNormal);
+      hit.position.copy(pos.clone().addScaledVector(cellNormal, 0.03));
       hit.userData = { face, col, row };
       cubeRoot.add(hit);
-      cellHitMeshes.push(hit);
+      hits.push(hit);
 
       const idx = topology.ToGlobalIndex(face, col, row);
-      const stoneQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
       const stone = new THREE.Mesh(stoneGeo, blackStoneMat);
-      stone.quaternion.copy(stoneQuat);
-      stone.position.copy(pos.clone().add(normal.clone().multiplyScalar(0.12)));
+      stone.quaternion.setFromUnitVectors(AXIS_Y, cellNormal);
+      stone.position.copy(pos.clone().addScaledVector(cellNormal, 0.12));
       stone.castShadow = true;
       stone.visible = false;
       cubeRoot.add(stone);
@@ -326,7 +469,6 @@ const activeFaceNameEl = document.getElementById('active-face-name');
 const btnUndo = document.getElementById('btn-undo');
 const btnReset = document.getElementById('btn-reset');
 const winBannerEl = document.getElementById('win-banner');
-const toastEl = document.getElementById('toast');
 
 function refreshHUD() {
   activeFaceNameEl.textContent = FACE_NAMES_KO[board.ActiveFace];
@@ -344,14 +486,6 @@ function refreshHUD() {
     turnLabelEl.textContent = next === BLACK ? '흑 차례' : '백 차례';
     winBannerEl.classList.remove('show');
   }
-}
-
-let toastTimer = null;
-function showToast(msg, ms = 1500) {
-  toastEl.textContent = msg;
-  toastEl.classList.add('show');
-  if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
 }
 
 function refreshAll() {
@@ -385,15 +519,15 @@ function onPointerUp(e) {
   pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
   pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
-  const hits = raycaster.intersectObjects(cellHitMeshes, false);
+
+  // 착수 면(윗면)의 셀만 대상 — VRChat 버전(CellButton)이 정면 외 콜라이더를 끄는 것과 동일.
+  // 능선 칸은 인접 두 면의 셀이 3D 좌표까지 같아서, 6면을 다 쏘면 옆면 셀이 잡혀 오클릭이 된다.
+  // 플레이트도 함께 쏘아 최근접 히트가 셀일 때만 착수 — 큐브 반대편에서 뚫고 두는 것을 막는다.
+  const hits = raycaster.intersectObjects(cellHitsByFace.get(board.ActiveFace).concat(plateMeshes), false);
   if (hits.length === 0) return;
 
   const { face, col, row } = hits[0].object.userData;
-
-  if (face !== board.ActiveFace) {
-    showToast(`지금은 ${FACE_NAMES_KO[board.ActiveFace]}에만 둘 수 있습니다`);
-    return;
-  }
+  if (face === undefined) return; // 플레이트가 먼저 맞음 = 셀이 큐브에 가려져 있음
 
   const placed = board.ApplyMove(face, col, row);
   if (placed) {
