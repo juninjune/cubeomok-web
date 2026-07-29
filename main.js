@@ -7,16 +7,20 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-import { CubeTopology, FACE_F, FACE_B, FACE_L, FACE_R, FACE_U, FACE_D, N } from './logic/topology.js';
+import { CubeTopology, FACE_F, FACE_B, FACE_L, FACE_R, FACE_U, FACE_D } from './logic/topology.js';
 import { Board, EMPTY, BLACK, WHITE } from './logic/board.js';
 import { WinDetector } from './logic/windetector.js';
 
-// ---- 게임 로직 인스턴스 ----
+// ---- 게임 로직 인스턴스 (보드 크기 변경 시 buildCube가 재생성) ----
+//
+// 보드 크기 표기: UI의 "3×3~7×7"은 한 면의 자기 칸(내부) 기준이다. 바깥 링은 능선 위라
+// 이웃 면과 공유하는 칸이므로 면의 소유 영역은 (격자N-2)². 격자N = 내부 + 2 = 5..9.
+const INNER_DEFAULT = 5; // 기본 5×5 (격자 7 — 기존 크기)
+const innerToGridN = (inner) => inner + 2;
 
-const topology = new CubeTopology();
-const board = new Board(topology, null);
-const winDetector = new WinDetector(board, topology);
-board._winDetector = winDetector;
+let topology = null;
+let board = null;
+let winDetector = null;
 
 const FACE_LETTERS = { [FACE_F]: 'F', [FACE_B]: 'B', [FACE_L]: 'L', [FACE_R]: 'R', [FACE_U]: 'U', [FACE_D]: 'D' };
 const FACE_NAMES_KO = {
@@ -145,7 +149,7 @@ scene.add(cubeRoot);
 // 위쪽(y=0)이 v=1("위")에 대응한다 — 즉 캔버스에 글자를 그냥 정방향으로 그리면 모든 면에서
 // (F/B/L/R/U/D 축 정의가 전부 normal = colAxis × rowAxis 우수계이므로) 밖에서 봤을 때
 // 좌우/상하가 뒤집히지 않는다.
-function makeFaceTexture(baseColorHex, letter) {
+function makeFaceTexture(baseColorHex, letter, divisions) {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -176,12 +180,12 @@ function makeFaceTexture(baseColorHex, letter) {
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
-  // 7x7 격자선 (col=0..6, row=0..6 → 6등분선). 밝은 파스텔 위라 순검정 대신
+  // 격자선 (col/row 0..divisions → divisions등분선). 밝은 파스텔 위라 순검정 대신
   // 남색 계열로 옅게 — 선이 튀지 않으면서 교점은 또렷하다.
   ctx.strokeStyle = 'rgba(38,46,80,0.45)';
   ctx.lineWidth = 2.5;
-  for (let i = 0; i <= 6; i++) {
-    const t = (i / 6) * size;
+  for (let i = 0; i <= divisions; i++) {
+    const t = (i / divisions) * size;
     ctx.beginPath();
     ctx.moveTo(t, 0);
     ctx.lineTo(t, size);
@@ -224,7 +228,11 @@ function lookRotation(forward, upwards) {
 }
 
 // CubeView.ComputeUpRotation 포팅: 면 f가 윗면(+Y)으로 오는 cubeRoot 회전.
-function computeUpRotation(face) {
+// fromQuat을 주면 방위각 자유도를 활용한다 — 어느 면이 위인지는 같아도 world +Y 둘레
+// yaw(90°k)를 곱한 4가지 자세가 전부 유효한데, 기본 자세 하나만 고집하면 인접면 전환도
+// 정렬 뒤틀림 탓에 90°를 넘는 회전이 나온다. 현재 자세에서 회전량이 최소인 것을 골라
+// FDRUBL 인접면 시퀀스에서 매 전환이 정확히 90° 롤이 되게 한다.
+function computeUpRotation(face, fromQuat = null) {
   const nf = toV3(topology.FaceNormal(face));
   const cf = toV3(topology.FaceColAxis(face));
   const qCur = lookRotation(new THREE.Vector3().crossVectors(cf, nf), nf);
@@ -233,7 +241,23 @@ function computeUpRotation(face) {
   const cu = toV3(topology.FaceColAxis(FACE_U));
   const qTgt = lookRotation(new THREE.Vector3().crossVectors(cu, nu), nu);
 
-  return qTgt.clone().multiply(qCur.clone().invert());
+  const base = qTgt.clone().multiply(qCur.clone().invert());
+  if (fromQuat === null) return base;
+
+  let best = base;
+  let bestAngle = base.angleTo(fromQuat);
+  const Y = new THREE.Vector3(0, 1, 0);
+  for (let k = 1; k < 4; k++) {
+    const cand = new THREE.Quaternion()
+      .setFromAxisAngle(Y, (Math.PI / 2) * k)
+      .multiply(base);
+    const angle = cand.angleTo(fromQuat);
+    if (angle < bestAngle) {
+      bestAngle = angle;
+      best = cand;
+    }
+  }
+  return best;
 }
 
 // ---- 라운드 큐브 투영 ----
@@ -244,9 +268,12 @@ function computeUpRotation(face) {
 //   c = clamp(p, ±FLAT),  surface = c + r * normalize(p - c)
 // 안쪽 5x5 셀은 제자리에 있고 바깥 링만 모서리 필렛의 능선 정중앙(45°)으로 말려든다.
 // 인접 면의 짝 셀도 같은 점으로 투영되므로 능선에서 두 면이 정확히 맞물린다(코너의 3면도 동일).
-const CUBE_R = 3; // 큐브 중심 → 면까지 거리 (한 변 6)
-const EDGE_RADIUS = 0.9; // 모서리 필렛 반경. 키우면 더 둥글어진다 (1.0 초과 시 안쪽 셀까지 휘기 시작)
-const FLAT = CUBE_R - EDGE_RADIUS;
+let CUBE_R = 3; // 큐브 중심 → 면까지 거리 = (격자N-1)/2. buildCube가 갱신.
+// 모서리 필렛 반경 — 셀 간격(1) 기준 로컬 고정. 보드 크기와 무관하게 능선 부근 셀 배치가
+// 동일해져(바깥 링-이웃 간격 항상 ≈0.78) 히트 디스크 크기를 다시 잴 필요가 없다.
+// 키우면 더 둥글어진다 (1.0 초과 시 안쪽 셀까지 휘기 시작).
+const EDGE_RADIUS = 0.9;
+let FLAT = CUBE_R - EDGE_RADIUS;
 
 // 각진 큐브 표면 위의 점 → 라운드 큐브 표면 위의 점 + 그 지점의 정확한(해석적) 법선.
 function roundProject(p) {
@@ -317,11 +344,12 @@ function buildFaceGeometry(normal, colAxis, rowAxis) {
   return geo;
 }
 
-// ---- 면 플레이트 + 라벨 + 셀 히트타깃 생성 ----
+// ---- 면 플레이트 + 라벨 + 셀 히트타깃 생성 (buildCube가 크기별로 재구성) ----
 
-const cellHitsByFace = new Map(ALL_FACES.map((f) => [f, []])); // 면별 레이캐스트 대상 (userData: {face,col,row})
-const plateMeshes = []; // 차폐 판정용 (반대편에서 큐브를 뚫고 클릭하는 것 방지)
+let cellHitsByFace = new Map(); // 면별 레이캐스트 대상 (userData: {face,col,row})
+let plateMeshes = []; // 차폐 판정용 (반대편에서 큐브를 뚫고 클릭하는 것 방지)
 const stoneMeshByIndex = new Map(); // globalIndex -> Mesh
+let cubeDisposables = []; // 크기 변경 시 dispose할 GPU 자원 (지오메트리/재질/텍스처)
 
 // 돌은 유약 바른 바둑알처럼 — 거칠기를 확 낮추고 환경 반사를 강하게 받게 한다.
 // 검은 돌은 특히 반사가 유일한 형태 단서라, 광택이 없으면 밝은 배경에서 그냥 검은 원판이 된다.
@@ -362,51 +390,84 @@ const hitMat = new THREE.MeshBasicMaterial({ visible: false });
 const AXIS_Y = new THREE.Vector3(0, 1, 0);
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
 
-for (const face of ALL_FACES) {
-  const normal = toV3(topology.FaceNormal(face));
-  const colAxis = toV3(topology.FaceColAxis(face));
-  // topology는 rowAxis를 직접 노출하지 않으므로 CellTo3D(0,0)→(0,1) 차분으로 역산한다.
-  const rowAxis = deriveRowAxis(face);
+// 격자 크기 n으로 게임 로직 + 큐브 씬 전체를 (재)구성한다. 크기 변경 = 새 게임.
+function buildCube(gridN) {
+  // 이전 크기의 씬 오브젝트/GPU 자원 정리 (첫 호출 땐 전부 빈 상태라 no-op).
+  for (const child of [...cubeRoot.children]) cubeRoot.remove(child);
+  for (const d of cubeDisposables) d.dispose();
+  cubeDisposables = [];
+  stoneMeshByIndex.clear();
+  cellHitsByFace = new Map(ALL_FACES.map((f) => [f, []]));
+  plateMeshes = [];
 
-  // 큐브 표면도 살짝 유약을 먹여 라운드 모서리를 따라 하이라이트가 흐르게 한다.
-  const plateMat = new THREE.MeshStandardMaterial({
-    map: makeFaceTexture(FACE_COLORS[face], FACE_LETTERS[face]),
-    roughness: 0.32,
-    metalness: 0.06,
-    envMapIntensity: 0.9,
-  });
-  // 지오메트리를 큐브 로컬 좌표로 직접 굽는다(라운드 투영이 로컬 기준) — 별도 회전/이동 없음.
-  const plate = new THREE.Mesh(buildFaceGeometry(normal, colAxis, rowAxis), plateMat);
-  plate.receiveShadow = true;
-  plate.castShadow = true;
-  cubeRoot.add(plate);
-  plateMeshes.push(plate);
+  topology = new CubeTopology(gridN);
+  board = new Board(topology, null);
+  winDetector = new WinDetector(board, topology);
+  board._winDetector = winDetector;
 
-  // 셀 히트타깃 + 돌 메시(45칸/면, 코너 4칸 제외). 둘 다 라운드 표면 위로 투영하고,
-  // 그 지점의 필렛 법선을 따라 세운다 — 능선 칸은 45° 기울어 라운드 위에 앉는다.
-  const hits = cellHitsByFace.get(face);
-  for (let col = 0; col < N; col++) {
-    for (let row = 0; row < N; row++) {
-      if (!topology.IsValidLocal(col, row)) continue;
-      const { pos, normal: cellNormal } = roundProject(toV3(topology.CellTo3D(face, col, row)));
+  CUBE_R = (gridN - 1) / 2;
+  FLAT = CUBE_R - EDGE_RADIUS;
+  // 로컬 셀 간격은 항상 1로 두고(토폴로지 정수 좌표 정합) 그룹 스케일로 화면상
+  // 큐브 크기를 고정한다 — 보드가 클수록 칸·돌이 촘촘해 보인다.
+  cubeRoot.scale.setScalar(3 / CUBE_R);
 
-      const hit = new THREE.Mesh(hitGeo, hitMat);
-      hit.quaternion.setFromUnitVectors(AXIS_Z, cellNormal);
-      hit.position.copy(pos.clone().addScaledVector(cellNormal, 0.03));
-      hit.userData = { face, col, row };
-      cubeRoot.add(hit);
-      hits.push(hit);
+  const n = topology.N;
+  for (const face of ALL_FACES) {
+    const normal = toV3(topology.FaceNormal(face));
+    const colAxis = toV3(topology.FaceColAxis(face));
+    // topology는 rowAxis를 직접 노출하지 않으므로 CellTo3D(0,0)→(0,1) 차분으로 역산한다.
+    const rowAxis = deriveRowAxis(face);
 
-      const idx = topology.ToGlobalIndex(face, col, row);
-      const stone = new THREE.Mesh(stoneGeo, blackStoneMat);
-      stone.quaternion.setFromUnitVectors(AXIS_Y, cellNormal);
-      stone.position.copy(pos.clone().addScaledVector(cellNormal, 0.12));
-      stone.castShadow = true;
-      stone.visible = false;
-      cubeRoot.add(stone);
-      stoneMeshByIndex.set(idx, stone);
+    // 큐브 표면도 살짝 유약을 먹여 라운드 모서리를 따라 하이라이트가 흐르게 한다.
+    const faceTex = makeFaceTexture(FACE_COLORS[face], FACE_LETTERS[face], n - 1);
+    const plateMat = new THREE.MeshStandardMaterial({
+      map: faceTex,
+      roughness: 0.32,
+      metalness: 0.06,
+      envMapIntensity: 0.9,
+    });
+    // 지오메트리를 큐브 로컬 좌표로 직접 굽는다(라운드 투영이 로컬 기준) — 별도 회전/이동 없음.
+    const plateGeo = buildFaceGeometry(normal, colAxis, rowAxis);
+    const plate = new THREE.Mesh(plateGeo, plateMat);
+    plate.receiveShadow = true;
+    plate.castShadow = true;
+    cubeRoot.add(plate);
+    plateMeshes.push(plate);
+    cubeDisposables.push(faceTex, plateMat, plateGeo);
+
+    // 셀 히트타깃 + 돌 메시(코너 4칸 제외). 둘 다 라운드 표면 위로 투영하고,
+    // 그 지점의 필렛 법선을 따라 세운다 — 능선 칸은 45° 기울어 라운드 위에 앉는다.
+    const hits = cellHitsByFace.get(face);
+    for (let col = 0; col < n; col++) {
+      for (let row = 0; row < n; row++) {
+        if (!topology.IsValidLocal(col, row)) continue;
+        const { pos, normal: cellNormal } = roundProject(toV3(topology.CellTo3D(face, col, row)));
+
+        const hit = new THREE.Mesh(hitGeo, hitMat);
+        hit.quaternion.setFromUnitVectors(AXIS_Z, cellNormal);
+        hit.position.copy(pos.clone().addScaledVector(cellNormal, 0.03));
+        hit.userData = { face, col, row };
+        cubeRoot.add(hit);
+        hits.push(hit);
+
+        const idx = topology.ToGlobalIndex(face, col, row);
+        const stone = new THREE.Mesh(stoneGeo, blackStoneMat);
+        stone.quaternion.setFromUnitVectors(AXIS_Y, cellNormal);
+        stone.position.copy(pos.clone().addScaledVector(cellNormal, 0.12));
+        stone.castShadow = true;
+        stone.visible = false;
+        cubeRoot.add(stone);
+        stoneMeshByIndex.set(idx, stone);
+      }
     }
   }
+
+  // 회전 상태 리셋: 시작 면(F)을 애니메이션 없이 즉시 윗면으로 스냅.
+  lastFace = board.ActiveFace;
+  targetQuat = computeUpRotation(lastFace);
+  cubeRoot.quaternion.copy(targetQuat);
+  animating = false;
+  board.SetRotating(false);
 }
 
 // topology 내부 rowAxis를 외부에 노출하는 API가 없으므로, colAxis/normal로부터
@@ -420,11 +481,11 @@ function deriveRowAxis(face) {
 
 // ---- 회전 애니메이션 (활성 면을 윗면으로) ----
 
-let lastFace = board.ActiveFace;
-let targetQuat = computeUpRotation(lastFace);
-cubeRoot.quaternion.copy(targetQuat);
+let lastFace = -1;
+let targetQuat = new THREE.Quaternion();
 let animating = false;
-board.SetRotating(false);
+
+buildCube(innerToGridN(INNER_DEFAULT));
 
 const ROTATE_SPEED_DEG_PER_SEC = 150;
 const SNAP_ANGLE_RAD = THREE.MathUtils.degToRad(0.5);
@@ -433,7 +494,8 @@ function updateRotationTarget() {
   const face = board.ActiveFace;
   if (face !== lastFace) {
     lastFace = face;
-    targetQuat = computeUpRotation(face);
+    // 현재 자세 기준 최소 회전 방위각 선택 — FDRUBL에서 항상 90° 롤.
+    targetQuat = computeUpRotation(face, cubeRoot.quaternion);
     animating = true;
     board.SetRotating(true);
   }
@@ -442,9 +504,10 @@ function updateRotationTarget() {
 // ---- 보드 상태 → 화면 반영 ----
 
 function refreshStones() {
+  const n = topology.N;
   for (const face of ALL_FACES) {
-    for (let col = 0; col < N; col++) {
-      for (let row = 0; row < N; row++) {
+    for (let col = 0; col < n; col++) {
+      for (let row = 0; row < n; row++) {
         if (!topology.IsValidLocal(col, row)) continue;
         const idx = topology.ToGlobalIndex(face, col, row);
         const stone = stoneMeshByIndex.get(idx);
@@ -470,9 +533,40 @@ const btnUndo = document.getElementById('btn-undo');
 const btnReset = document.getElementById('btn-reset');
 const winBannerEl = document.getElementById('win-banner');
 
+// ---- 면 진행 순서 칩 (하단 중앙, FDRUBL 고정 순서 — 크기 변경과 무관) ----
+
+const faceStripEl = document.getElementById('face-strip');
+const faceChipByFace = new Map();
+for (const face of board.FaceSequence) {
+  if (faceChipByFace.size > 0) {
+    const sep = document.createElement('span');
+    sep.className = 'face-sep';
+    sep.textContent = '›';
+    faceStripEl.appendChild(sep);
+  }
+  const chip = document.createElement('div');
+  chip.className = 'face-chip';
+  chip.style.background = '#' + FACE_COLORS[face].toString(16).padStart(6, '0');
+  chip.textContent = FACE_LETTERS[face];
+  chip.title = FACE_NAMES_KO[face];
+  faceStripEl.appendChild(chip);
+  faceChipByFace.set(face, chip);
+}
+
+function refreshFaceStrip() {
+  const cur = board.ActiveFace;
+  const next = board.PeekFace(1);
+  const over = board.IsGameOver();
+  for (const [face, chip] of faceChipByFace) {
+    chip.classList.toggle('current', face === cur);
+    chip.classList.toggle('next', !over && face === next);
+  }
+}
+
 function refreshHUD() {
   activeFaceNameEl.textContent = FACE_NAMES_KO[board.ActiveFace];
   btnUndo.disabled = !board.CanUndo;
+  refreshFaceStrip();
 
   if (board.IsGameOver()) {
     const winnerIsBlack = board.Winner === BLACK;
@@ -546,8 +640,21 @@ btnUndo.addEventListener('click', () => {
 
 btnReset.addEventListener('click', () => {
   board.Clear();
-  refreshAll();
+  refreshAll(); // updateRotationTarget이 F로의 복귀 회전을 애니메이션으로 처리
 });
+
+// ---- 보드 크기 선택 (내부 3×3~7×7 = 격자 5..9). 변경 = 새 게임 + 씬 재구성 ----
+
+const sizeBtns = Array.from(document.querySelectorAll('#size-btns button'));
+for (const btn of sizeBtns) {
+  btn.addEventListener('click', () => {
+    const gridN = innerToGridN(Number(btn.dataset.inner));
+    if (topology.N === gridN) return;
+    buildCube(gridN);
+    for (const b of sizeBtns) b.classList.toggle('active', b === btn);
+    refreshAll();
+  });
+}
 
 // ---- 리사이즈 ----
 

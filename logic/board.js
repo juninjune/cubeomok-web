@@ -5,9 +5,6 @@
 
 import {
   CubeTopology,
-  CELL_COUNT,
-  N,
-  CELLS_PER_FACE,
   FACE_F,
   FACE_B,
   FACE_L,
@@ -37,28 +34,43 @@ export class Board {
     if (this._initialized) return;
     this._initialized = true;
 
-    this._cells = new Array(CELL_COUNT).fill(EMPTY);
+    const cellCount = this._topology.CellCount; // 보드 크기는 topology 인스턴스가 결정
+    this._cells = new Array(cellCount).fill(EMPTY);
     this._turnColor = BLACK;
     this._winner = EMPTY;
     this._winLine = new Array(WIN_LINE_BUFFER).fill(-1);
     this._winLineCount = 0;
     this._stateGen = 0;
-    this._history = new Array(CELL_COUNT).fill(-1);
+    this._history = new Array(cellCount).fill(-1);
     this._historyCount = 0;
     this._turnStep = 0;
 
-    // 패턴 A' 정면 순서: F → R → B → L → U → D (SPEC §2.3).
-    this._faceSequence = [FACE_F, FACE_R, FACE_B, FACE_L, FACE_U, FACE_D];
+    // 정면 순서: F → D → R → U → B → L (FDRUBL). 모든 연속 전환(마지막 L→F 포함)이
+    // 인접면이라 매번 90° 롤로 이어진다. 구 패턴 A'(F→R→B→L→U→D, SPEC §2.3)는
+    // U→D가 대척면이라 180° 뒤집힘으로 판의 흐름이 끊기는 문제가 있었다.
+    this._faceSequence = [FACE_F, FACE_D, FACE_R, FACE_U, FACE_B, FACE_L];
 
     this._isRotating = false;
   }
 
-  /** 현재 착수 가능한 정면 인덱스(0..5). 패턴 A' 시퀀스에서 결정. */
+  /** 현재 착수 가능한 정면 인덱스(0..5). FDRUBL 시퀀스에서 결정. */
   get ActiveFace() {
     this.Ensure();
-    let i = this._turnStep % 6;
+    return this.PeekFace(0);
+  }
+
+  /** 현재로부터 offset 라운드 뒤의 착수 면 (0=현재, 1=다음). 진행 순서 칩 UI용. */
+  PeekFace(offset = 0) {
+    this.Ensure();
+    let i = (this._turnStep + offset) % 6;
     if (i < 0) i += 6;
     return this._faceSequence[i];
+  }
+
+  /** 면 진행 순서 배열 (읽기 전용으로 취급할 것). */
+  get FaceSequence() {
+    this.Ensure();
+    return this._faceSequence;
   }
 
   get Topology() {
@@ -218,10 +230,12 @@ export class Board {
     const idx = this._history[this._historyCount];
 
     // 글로벌 인덱스 → (face, col, row) 역산.
-    const face = Math.floor(idx / CELLS_PER_FACE);
-    const rem = idx - face * CELLS_PER_FACE;
-    const row = Math.floor(rem / N);
-    const col = rem - row * N;
+    const cpf = this._topology.CellsPerFace;
+    const n = this._topology.N;
+    const face = Math.floor(idx / cpf);
+    const rem = idx - face * cpf;
+    const row = Math.floor(rem / n);
+    const col = rem - row * n;
 
     const undoneColor = this._cells[idx];
     this._cells[idx] = EMPTY;

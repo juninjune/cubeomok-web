@@ -41,8 +41,9 @@ export function distanceV(a, b) {
   return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-// Unity Mathf.RoundToInt 대체. 이 토폴로지의 모든 좌표 성분은 정수이므로
-// (col/row는 0..6 정수, 축은 -1/0/1, R=3) 부동소수 오차만 보정하면 된다 — 실제 반올림 tie는 없음.
+// Unity Mathf.RoundToInt 대체. 이 토폴로지의 모든 좌표 성분은 0.5의 배수이므로
+// (col/row는 정수, 축은 -1/0/1, R=(N-1)/2 — 짝수 N이면 반정수) 이진 부동소수로 정확히
+// 표현되고, col/row 역산은 반정수끼리의 차라 정확한 정수가 나온다 — 실제 반올림 tie는 없음.
 function roundToInt(x) {
   return Math.round(x);
 }
@@ -56,14 +57,31 @@ export const FACE_R = 3;
 export const FACE_U = 4;
 export const FACE_D = 5;
 export const FACE_COUNT = 6;
+// 기본 격자 크기(한 변 교점 수). 실제 크기는 인스턴스별(new CubeTopology(n)) —
+// 아래 모듈 상수들은 기본 크기 전제 코드(테스트 등)의 하위 호환용.
 export const N = 7;
 export const CELLS_PER_FACE = N * N;
 export const CELL_COUNT = FACE_COUNT * CELLS_PER_FACE;
 
 export class CubeTopology {
-  constructor() {
+  /** @param {number} n 한 변 교점 수 (기본 7). 바깥 링은 이웃 면과 공유하므로 "자기 칸"은 (n-2)². */
+  constructor(n = N) {
+    this._n = n;
     this._initialized = false;
     this.Ensure();
+  }
+
+  /** 이 인스턴스의 격자 크기 (한 변 교점 수). */
+  get N() {
+    return this._n;
+  }
+
+  get CellsPerFace() {
+    return this._n * this._n;
+  }
+
+  get CellCount() {
+    return FACE_COUNT * this._n * this._n;
   }
 
   Ensure() {
@@ -107,13 +125,14 @@ export class CubeTopology {
     this._colAxis[FACE_D] = vec3(1, 0, 0);
     this._rowAxis[FACE_D] = vec3(0, 0, 1);
 
-    // origin = 면 중심 - 3*colAxis - 3*rowAxis (셀 (0,0)이 좌하단)
-    // 면 중심 = normal * 3 (한 변 6, 반지름 3)
-    const R = 3;
+    // origin = 면 중심 - R*colAxis - R*rowAxis (셀 (0,0)이 좌하단)
+    // 면 중심 = normal * R (한 변 N-1, 반지름 R=(N-1)/2 — 짝수 N이면 반정수)
+    const R = (this._n - 1) / 2;
+    this._R = R;
     for (let f = 0; f < FACE_COUNT; f++) {
       this._origin[f] = subV(
         scaleV(this._normal[f], R),
-        addV(scaleV(this._colAxis[f], 3), scaleV(this._rowAxis[f], 3))
+        addV(scaleV(this._colAxis[f], R), scaleV(this._rowAxis[f], R))
       );
     }
   }
@@ -131,20 +150,23 @@ export class CubeTopology {
   }
 
   IsCornerCell(col, row) {
-    return (col === 0 || col === N - 1) && (row === 0 || row === N - 1);
+    const n = this._n;
+    return (col === 0 || col === n - 1) && (row === 0 || row === n - 1);
   }
 
   IsValidLocal(col, row) {
-    if (col < 0 || col >= N) return false;
-    if (row < 0 || row >= N) return false;
+    const n = this._n;
+    if (col < 0 || col >= n) return false;
+    if (row < 0 || row >= n) return false;
     return !this.IsCornerCell(col, row);
   }
 
   // 면 + 로컬좌표 → 글로벌 인덱스 (코너칸은 인덱스 점유하되 무효 처리)
-  // 단순화 위해 49칸 슬롯 그대로 두고, 코너 4칸은 Board에서 항상 0 유지.
+  // 단순화 위해 N²칸 슬롯 그대로 두고, 코너 4칸은 Board에서 항상 0 유지.
   ToGlobalIndex(face, col, row) {
-    if (col < 0 || col >= N || row < 0 || row >= N) return -1;
-    return face * CELLS_PER_FACE + row * N + col;
+    const n = this._n;
+    if (col < 0 || col >= n || row < 0 || row >= n) return -1;
+    return face * this.CellsPerFace + row * n + col;
   }
 
   CellTo3D(face, col, row) {
@@ -166,15 +188,16 @@ export class CubeTopology {
 
     // 가장자리 셀만 짝이 있을 수 있다 (안쪽/코너/범위 밖은 즉시 탈락).
     if (!this.IsValidLocal(col, row)) return { has: false, face: -1, col: -1, row: -1 };
-    const onEdge = col === 0 || col === N - 1 || row === 0 || row === N - 1;
+    const n = this._n;
+    const onEdge = col === 0 || col === n - 1 || row === 0 || row === n - 1;
     if (!onEdge) return { has: false, face: -1, col: -1, row: -1 };
 
     // 가장자리 셀은 큐브 모서리 위에 있어 정확히 두 면의 평면에 동시에 속한다.
-    // 내 면이 아닌 그 평면(법선 성분 = +3)의 면에서 (col,row)를 역산하면 짝이다.
+    // 내 면이 아닌 그 평면(법선 성분 = +R)의 면에서 (col,row)를 역산하면 짝이다.
     const v = this.CellTo3D(face, col, row);
     for (let f = 0; f < FACE_COUNT; f++) {
       if (f === face) continue;
-      if (Math.abs(dotV(v, this._normal[f]) - 3) > 0.01) continue;
+      if (Math.abs(dotV(v, this._normal[f]) - this._R) > 0.01) continue;
       const d = subV(v, this._origin[f]);
       const c = roundToInt(dotV(d, this._colAxis[f]));
       const r = roundToInt(dotV(d, this._rowAxis[f]));
@@ -213,10 +236,12 @@ export class CubeTopology {
     this.Ensure();
     const fail = { ok: false, face: -1, col: -1, row: -1, dCol: 0, dRow: 0 };
 
+    const n = this._n;
+    const R = this._R;
     const tc = col + dCol;
     const tr = row + dRow;
-    const colOut = tc < 0 || tc >= N;
-    const rowOut = tr < 0 || tr >= N;
+    const colOut = tc < 0 || tc >= n;
+    const rowOut = tr < 0 || tr >= n;
 
     if (!colOut && !rowOut) {
       if (this.IsCornerCell(tc, tr)) return fail;
@@ -239,13 +264,13 @@ export class CubeTopology {
     const az = Math.abs(pV.z);
     if (ax > ay && ax > az) {
       nf = pV.x > 0 ? FACE_R : FACE_L;
-      p = vec3(pV.x > 0 ? 3 : -3, pV.y, pV.z);
+      p = vec3(pV.x > 0 ? R : -R, pV.y, pV.z);
     } else if (ay > ax && ay > az) {
       nf = pV.y > 0 ? FACE_U : FACE_D;
-      p = vec3(pV.x, pV.y > 0 ? 3 : -3, pV.z);
+      p = vec3(pV.x, pV.y > 0 ? R : -R, pV.z);
     } else if (az > ax && az > ay) {
       nf = pV.z > 0 ? FACE_F : FACE_B;
-      p = vec3(pV.x, pV.y, pV.z > 0 ? 3 : -3);
+      p = vec3(pV.x, pV.y, pV.z > 0 ? R : -R);
     } else {
       // 꼭짓점/모서리 직격 (절댓값 tie) — 라인 종료
       return fail;

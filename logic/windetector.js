@@ -2,11 +2,10 @@
 // 원본: IsekaiWorld/Assets/_Project/Features/CubeOmok/Runtime/WinDetector.cs
 // 면 경계를 넘는 라인은 CubeTopology.TryStep으로 좌표/방향 자동 변환. 5목 이상이면 승리.
 
-import { N as TOPO_N } from './topology.js';
-
 export const WIN_LENGTH = 5;
 
-// 승리 라인 버퍼 크기. 최장 연속 라인(큐브 한 바퀴 상한) × 엣지 짝 2배 여유.
+// 승리 라인 버퍼 크기. 최장 연속 라인(큐브 한 바퀴 상한 4·(N-1), 최대 N=9 → 32칸)
+// + 엣지 짝 인덱스 여유.
 export const WIN_LINE_BUFFER = 64;
 
 // 4 방향 (dCol, dRow) — 양방향 카운트하면 8방향 다 커버됨
@@ -63,7 +62,7 @@ export class WinDetector {
     if (this._winLine == null) this._winLine = new Array(WIN_LINE_BUFFER).fill(-1);
     this._winLineCount = 0;
 
-    const safety = TOPO_N * 4;
+    const safety = this._topology.N * 4;
 
     // 1) 역방향으로 라인 끝까지 이동 (방향은 TryStep이 면 넘어가며 변환).
     let f = face,
@@ -125,7 +124,7 @@ export class WinDetector {
       ddc = dc,
       ddr = dr;
     // 한 줄 한도: 큐브 한 바퀴를 돌 일은 없지만 안전 상한
-    const safety = TOPO_N * 4;
+    const safety = this._topology.N * 4;
     for (let i = 0; i < safety; i++) {
       const s = this._topology.TryStep(f, c, r, ddc, ddr);
       if (!s.ok) return count;

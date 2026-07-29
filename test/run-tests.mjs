@@ -13,6 +13,7 @@ import {
   FACE_D,
   N,
   distanceV,
+  dotV,
 } from '../logic/topology.js';
 import { Board, BLACK, WHITE } from '../logic/board.js';
 import { WinDetector } from '../logic/windetector.js';
@@ -266,10 +267,10 @@ test('EdgePair_PlaceSyncsBothIndices', () => {
 });
 
 // ============================================================
-// 6. 회전 룰: 2수마다 면 회전, 패턴 A'
+// 6. 회전 룰: 2수마다 면 회전, FDRUBL 시퀀스
 // ============================================================
 
-console.log('\n[6] 회전 룰 (2수마다, 패턴 A\')');
+console.log('\n[6] 회전 룰 (2수마다, FDRUBL)');
 
 test('Rotation_InitialActiveFace_IsFront', () => {
   const { board } = freshGame();
@@ -289,18 +290,43 @@ test('Rotation_RotatesEveryTwoPlacements', () => {
 
   board.TryPlace(FACE_F, 3, 4, WHITE); // 백
   board._AdvanceTurn();
-  assertEqual(board.ActiveFace, FACE_R, '흑·백 한 라운드 후 다음 면(R)으로 회전');
-  assertTrue(board.TryPlace(FACE_R, 3, 3, BLACK), '이제 R에 착수 가능');
+  assertEqual(board.ActiveFace, FACE_D, '흑·백 한 라운드 후 다음 면(D)으로 회전');
+  assertTrue(board.TryPlace(FACE_D, 3, 3, BLACK), '이제 D에 착수 가능');
 });
 
-test('Rotation_FollowsPatternAPrime_SixTurnCycle', () => {
+test('Rotation_FollowsFDRUBL_SixTurnCycle', () => {
   const { board } = freshGame();
-  const expected = [FACE_F, FACE_R, FACE_B, FACE_L, FACE_U, FACE_D, FACE_F];
+  const expected = [FACE_F, FACE_D, FACE_R, FACE_U, FACE_B, FACE_L, FACE_F];
   for (let i = 0; i < expected.length; i++) {
     assertEqual(board.ActiveFace, expected[i], `라운드 ${i} 착수 면`);
     board._AdvanceTurn(); // 흑 둔 뒤
     board._AdvanceTurn(); // 백 둔 뒤 -> 회전
   }
+});
+
+test('Rotation_FaceSequence_ConsecutiveFacesAreAdjacent (90° 롤 보장)', () => {
+  // FDRUBL의 핵심: 연속 전환(마지막 L→F 랩 포함)이 전부 인접면(법선 수직)이어야
+  // 매번 90° 롤이 된다. 대척면(법선 내적 -1)이 하나라도 끼면 180° 뒤집힘.
+  const { topo, board } = freshGame();
+  const seq = board.FaceSequence;
+  assertEqual(seq.length, 6);
+  for (let i = 0; i < 6; i++) {
+    const a = seq[i];
+    const b = seq[(i + 1) % 6];
+    const dot = dotV(topo.FaceNormal(a), topo.FaceNormal(b));
+    assertEqual(dot, 0, `시퀀스 ${i}→${(i + 1) % 6} (면 ${a}→${b})는 인접면이어야 한다`);
+  }
+});
+
+test('Rotation_PeekFace_ReturnsUpcomingFaces', () => {
+  const { board } = freshGame();
+  assertEqual(board.PeekFace(0), FACE_F);
+  assertEqual(board.PeekFace(1), FACE_D, '다음 면은 D');
+  assertEqual(board.PeekFace(6), FACE_F, '한 바퀴 돌면 다시 F');
+  board._AdvanceTurn();
+  board._AdvanceTurn();
+  assertEqual(board.PeekFace(0), FACE_D);
+  assertEqual(board.PeekFace(1), FACE_R);
 });
 
 test('Rotation_Clear_ResetsToFront', () => {
@@ -479,7 +505,7 @@ test('Undo_AfterRoundComplete_RevertsActiveFace', () => {
   board._AdvanceTurn();
   board.TryPlace(FACE_F, 3, 4, WHITE);
   board._AdvanceTurn();
-  assertEqual(board.ActiveFace, FACE_R);
+  assertEqual(board.ActiveFace, FACE_D);
 
   board.UndoLast();
   assertEqual(board.ActiveFace, FACE_F, '백 수를 무르면 면이 F로 복귀');
@@ -633,6 +659,115 @@ test('PLAYTEST-D3 게임 종료 후 착수 차단', () => {
   for (let c = 1; c <= 5; c++) board.TryPlaceIgnoringActiveFace(FACE_F, c, 3, BLACK);
   assertTrue(board.IsGameOver());
   assertFalse(board.TryPlaceIgnoringActiveFace(FACE_F, 1, 1, WHITE), '승부 후 착수 차단');
+});
+
+// ============================================================
+// 11. 가변 보드 크기 (격자 N=5..9 = 내부 3×3~7×7)
+// ============================================================
+
+console.log('\n[11] 가변 보드 크기 (N=5..9)');
+
+test('VarSize_StepInvariants_AllSizes (가역성 + 거리 불변식 전수)', () => {
+  const dc8 = [1, 0, 1, -1, -1, 0, -1, 1];
+  const dr8 = [0, 1, 1, 1, 0, -1, -1, -1];
+  for (const n of [5, 6, 7, 8, 9]) {
+    const topo = new CubeTopology(n);
+    assertEqual(topo.N, n);
+    assertEqual(topo.CellCount, 6 * n * n);
+    let checked = 0;
+    for (let f = 0; f < 6; f++) {
+      for (let c = 0; c < n; c++) {
+        for (let r = 0; r < n; r++) {
+          if (!topo.IsValidLocal(c, r)) continue;
+          const cur = topo.CellTo3D(f, c, r);
+          for (let k = 0; k < 8; k++) {
+            const s = topo.TryStep(f, c, r, dc8[k], dr8[k]);
+            if (!s.ok) continue;
+            const dist = distanceV(cur, topo.CellTo3D(s.face, s.col, s.row));
+            const expect = dc8[k] !== 0 && dr8[k] !== 0 ? 1.41421356 : 1.0;
+            assertTrue(
+              Math.abs(dist - expect) < 0.01,
+              `N=${n} 거리 불변식 위반: F${f}(${c},${r})+(${dc8[k]},${dr8[k]}) dist=${dist}`
+            );
+            const back = topo.TryStep(s.face, s.col, s.row, -s.dCol, -s.dRow);
+            assertTrue(back.ok, `N=${n} 역 step 실패: F${f}(${c},${r})+(${dc8[k]},${dr8[k]})`);
+            assertTrue(
+              distanceV(cur, topo.CellTo3D(back.face, back.col, back.row)) < 0.01,
+              `N=${n} 왕복 후 3D 교점 불일치: F${f}(${c},${r})+(${dc8[k]},${dr8[k]})`
+            );
+            checked++;
+          }
+        }
+      }
+    }
+    assertTrue(checked > 0, `N=${n}: 검증된 step이 없음`);
+  }
+});
+
+test('VarSize_SharedPair_SymmetricAndComplete_AllSizes', () => {
+  for (const n of [5, 6, 7, 8, 9]) {
+    const topo = new CubeTopology(n);
+    let pairCount = 0;
+    for (let f = 0; f < 6; f++) {
+      for (let c = 0; c < n; c++) {
+        for (let r = 0; r < n; r++) {
+          if (!topo.IsValidLocal(c, r)) continue;
+          const onEdge = c === 0 || c === n - 1 || r === 0 || r === n - 1;
+          const p1 = topo.TryGetSharedPair(f, c, r);
+          assertEqual(p1.has, onEdge, `N=${n}: 바깥 링 셀만 짝이 있어야 한다 F${f}(${c},${r})`);
+          if (!p1.has) continue;
+          pairCount++;
+          assertTrue(
+            distanceV(topo.CellTo3D(f, c, r), topo.CellTo3D(p1.face, p1.col, p1.row)) < 0.001,
+            `N=${n}: 짝 셀 3D 좌표 불일치 F${f}(${c},${r})`
+          );
+          const p2 = topo.TryGetSharedPair(p1.face, p1.col, p1.row);
+          assertTrue(p2.has && p2.face === f && p2.col === c && p2.row === r, `N=${n}: 대칭성 위반 F${f}(${c},${r})`);
+        }
+      }
+    }
+    // 면당 바깥 링 유효 셀 = 4(n-2)개, 6면 → 총 24(n-2) (각 셀이 정확히 짝 1개)
+    assertEqual(pairCount, 24 * (n - 2), `N=${n}: 엣지 짝 총수`);
+  }
+});
+
+test('VarSize_WinAcrossBoundary_N5 (최소 보드에서 능선 넘는 5목)', () => {
+  const topo = new CubeTopology(5);
+  const board = new Board(topo, null);
+  const win = new WinDetector(board, topo);
+  board._winDetector = win;
+  // N=5: col 0..4, 능선 col=4 = R(0,·) 짝. F(1..4,2) 4점 + R(1,2) = 물리 5목.
+  const cells = [
+    [FACE_F, 1, 2],
+    [FACE_F, 2, 2],
+    [FACE_F, 3, 2],
+    [FACE_F, 4, 2],
+    [FACE_R, 1, 2],
+  ];
+  for (const [f, c, r] of cells) {
+    assertTrue(board.TryPlaceIgnoringActiveFace(f, c, r, BLACK), `N=5 착수 실패 F${f}(${c},${r})`);
+  }
+  assertTrue(board.IsGameOver(), 'N=5 능선 넘는 5목 승리');
+  assertEqual(board.Winner, BLACK);
+  // 물리 4목(짝 이중 카운트 금지)도 확인
+  const b2 = new Board(new CubeTopology(5), null);
+  b2._winDetector = new WinDetector(b2, b2.Topology);
+  b2.TryPlaceIgnoringActiveFace(FACE_F, 2, 2, BLACK);
+  b2.TryPlaceIgnoringActiveFace(FACE_F, 3, 2, BLACK);
+  b2.TryPlaceIgnoringActiveFace(FACE_F, 4, 2, BLACK);
+  b2.TryPlaceIgnoringActiveFace(FACE_R, 1, 2, BLACK);
+  assertFalse(b2.IsGameOver(), 'N=5 물리 4목은 승리 아님');
+});
+
+test('VarSize_BoardPlaceAndUndo_N9', () => {
+  const topo = new CubeTopology(9);
+  const board = new Board(topo, null);
+  board._winDetector = new WinDetector(board, topo);
+  assertTrue(board.TryPlaceIgnoringActiveFace(FACE_F, 8, 4, BLACK), 'N=9 능선 착수');
+  assertEqual(board.GetCell(FACE_R, 0, 4), BLACK, 'N=9 짝 셀 동기화');
+  assertTrue(board.UndoLast());
+  assertEqual(board.GetCell(FACE_F, 8, 4), 0);
+  assertEqual(board.GetCell(FACE_R, 0, 4), 0, 'N=9 무르기 시 짝도 비움');
 });
 
 // ============================================================
