@@ -73,11 +73,11 @@
 
   .btn-row { display: flex; gap: 8px; }
 
-  #size-row { display: flex; flex-direction: column; gap: 5px; }
-  #size-label { font-size: 12px; color: var(--text-dim); }
-  #size-btns { gap: 4px; }
-  #size-btns button { padding: 5px 8px; font-size: 12px; }
-  #size-btns button.active {
+  .opt-row { display: flex; flex-direction: column; gap: 5px; }
+  .opt-label { font-size: 12px; color: var(--text-dim); }
+  .opt-row .btn-row { gap: 4px; }
+  .opt-row .btn-row button { padding: 5px 8px; font-size: 12px; }
+  .opt-row .btn-row button.active {
     background: var(--accent);
     border-color: var(--accent);
     color: #10131c;
@@ -201,8 +201,8 @@
         <button id="btn-undo">무르기</button>
         <button id="btn-reset">초기화</button>
       </div>
-      <div id="size-row">
-        <span id="size-label">보드 크기</span>
+      <div id="size-row" class="opt-row">
+        <span class="opt-label">보드 크기</span>
         <div class="btn-row" id="size-btns">
           <button data-inner="3">3×3</button>
           <button data-inner="4">4×4</button>
@@ -211,12 +211,20 @@
           <button data-inner="7">7×7</button>
         </div>
       </div>
+      <div id="mode-row" class="opt-row">
+        <span class="opt-label">착수 순서</span>
+        <div class="btn-row" id="mode-btns">
+          <button data-mode="fixed" class="active" title="매 면 흑이 선공">흑백·흑백</button>
+          <button data-mode="alternate" title="면마다 선공 교대 — 면이 넘어갈 때 같은 색이 연속 두 수">흑백·백흑</button>
+        </div>
+      </div>
       <details class="rules">
         <summary>룰 안내</summary>
         <ul>
           <li>가로·세로·대각선 어느 방향으로든 <b>5개 이상</b> 연속이면 승리합니다 (자유 5목, 금수 없음).</li>
           <li>착수는 항상 현재 <b>정면(윗면)</b>에만 가능합니다. 흑·백이 한 수씩(2수) 두면 다음 면으로 자동 회전합니다: F→D→R→U→B→L→F… (하단 색상 칩이 진행 순서)</li>
           <li>보드 크기(3×3~7×7)는 한 면의 <b>자기 칸</b> 기준입니다 — 바깥 링은 이웃 면과 공유하는 능선 칸. 크기를 바꾸면 새 게임이 시작됩니다.</li>
+          <li>착수 순서: <b>흑백·흑백</b>은 매 면 흑이 선공, <b>흑백·백흑</b>은 면마다 선공이 교대됩니다(면이 넘어갈 때 같은 색이 연속 두 수 — 후공 불리 보정). 모드를 바꾸면 새 게임이 시작됩니다.</li>
           <li>큐브 모서리(능선) 위 칸은 인접한 두 면이 같은 지점을 공유합니다 — 한쪽에 두면 반대쪽에서도 그 자리에 돌이 있는 것으로 처리됩니다.</li>
         </ul>
       </details>

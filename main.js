@@ -18,6 +18,10 @@ import { WinDetector } from './logic/windetector.js';
 const INNER_DEFAULT = 5; // 기본 5×5 (격자 7 — 기존 크기)
 const innerToGridN = (inner) => inner + 2;
 
+// 착수 순서 모드 ('fixed' = 흑백·흑백, 'alternate' = 흑백·백흑). 크기 변경(보드 재생성)
+// 후에도 유지되도록 뷰 쪽에 보관하고 buildCube가 새 Board에 다시 적용한다.
+let turnMode = 'fixed';
+
 let topology = null;
 let board = null;
 let winDetector = null;
@@ -404,6 +408,7 @@ function buildCube(gridN) {
   board = new Board(topology, null);
   winDetector = new WinDetector(board, topology);
   board._winDetector = winDetector;
+  board.SetTurnMode(turnMode); // 새 보드라 리셋은 무해 — 모드만 이어받는다
 
   CUBE_R = (gridN - 1) / 2;
   FLAT = CUBE_R - EDGE_RADIUS;
@@ -653,6 +658,20 @@ for (const btn of sizeBtns) {
     buildCube(gridN);
     for (const b of sizeBtns) b.classList.toggle('active', b === btn);
     refreshAll();
+  });
+}
+
+// ---- 착수 순서 모드 토글. 변경 = 새 게임 (Board.SetTurnMode가 리셋) ----
+
+const modeBtns = Array.from(document.querySelectorAll('#mode-btns button'));
+for (const btn of modeBtns) {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.mode;
+    if (mode === turnMode) return;
+    turnMode = mode;
+    board.SetTurnMode(mode);
+    for (const b of modeBtns) b.classList.toggle('active', b === btn);
+    refreshAll(); // F 복귀 회전은 updateRotationTarget이 애니메이션 처리
   });
 }
 

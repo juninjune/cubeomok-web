@@ -771,6 +771,100 @@ test('VarSize_BoardPlaceAndUndo_N9', () => {
 });
 
 // ============================================================
+// 12. 착수 순서 모드 (fixed = 흑백·흑백 / alternate = 흑백·백흑)
+// ============================================================
+
+console.log('\n[12] 착수 순서 모드');
+
+test('TurnMode_Default_IsFixed_BlackAlwaysStarts', () => {
+  const { board } = freshGame();
+  assertEqual(board.TurnMode, 'fixed');
+  const seq = board.FaceSequence;
+  for (let r = 0; r < 6; r++) {
+    assertEqual(board.NextColor(), BLACK, `fixed 라운드 ${r} 선공은 흑`);
+    assertTrue(board.TryPlace(seq[r], 2, 2, BLACK));
+    board._AdvanceTurn();
+    assertEqual(board.NextColor(), WHITE, `fixed 라운드 ${r} 후공은 백`);
+    assertTrue(board.TryPlace(seq[r], 2, 3, WHITE));
+    board._AdvanceTurn();
+  }
+});
+
+test('TurnMode_Alternate_StarterAlternatesPerRound', () => {
+  const { board } = freshGame();
+  board.SetTurnMode('alternate');
+  const seq = board.FaceSequence;
+  // 라운드별 선공: r0 흑, r1 백, r2 흑, ... (흑백|백흑|흑백|백흑...)
+  for (let r = 0; r < 6; r++) {
+    const first = r % 2 === 0 ? BLACK : WHITE;
+    const second = first === BLACK ? WHITE : BLACK;
+    assertEqual(board.ActiveFace, seq[r], `alternate 라운드 ${r} 면`);
+    assertEqual(board.NextColor(), first, `alternate 라운드 ${r} 선공`);
+    assertTrue(board.TryPlace(seq[r], 2, 2, first));
+    board._AdvanceTurn();
+    assertEqual(board.NextColor(), second, `alternate 라운드 ${r} 후공`);
+    assertTrue(board.TryPlace(seq[r], 2, 3, second));
+    board._AdvanceTurn();
+  }
+  // 한 바퀴(6라운드=짝수) 후 → 다시 흑 선
+  assertEqual(board.ActiveFace, FACE_F);
+  assertEqual(board.NextColor(), BLACK, '7번째 라운드 선공은 다시 흑');
+});
+
+test('TurnMode_Alternate_UndoRestoresOrderAcrossBoundary', () => {
+  const { board } = freshGame();
+  board.SetTurnMode('alternate');
+  // r0(F): 흑, 백 → r1(D): 백 — 라운드 경계 양쪽이 백백이라 색으로는 구분 불가한 케이스.
+  board.TryPlace(FACE_F, 2, 2, BLACK);
+  board._AdvanceTurn();
+  board.TryPlace(FACE_F, 2, 3, WHITE);
+  board._AdvanceTurn();
+  assertEqual(board.ActiveFace, FACE_D);
+  assertEqual(board.NextColor(), WHITE, 'r1 선공은 백');
+  board.TryPlace(FACE_D, 2, 2, WHITE);
+  board._AdvanceTurn();
+  assertEqual(board.NextColor(), BLACK, 'r1 후공은 흑');
+
+  // 무르기 사슬: D 백(r1 첫수) → F 백(r0 둘째수, 면 복귀) → F 흑(r0 첫수)
+  assertTrue(board.UndoLast());
+  assertEqual(board.ActiveFace, FACE_D, 'r1 첫수 무르면 면은 D 유지');
+  assertEqual(board.NextColor(), WHITE, '다시 백 차례(r1 선공)');
+  assertTrue(board.UndoLast());
+  assertEqual(board.ActiveFace, FACE_F, '경계 넘어 무르면 면 복귀');
+  assertEqual(board.NextColor(), WHITE, 'F 둘째 수(백) 차례로 복귀');
+  assertTrue(board.UndoLast());
+  assertEqual(board.ActiveFace, FACE_F);
+  assertEqual(board.NextColor(), BLACK, '처음으로 복귀');
+  assertFalse(board.CanUndo);
+});
+
+test('TurnMode_SwitchResetsGame', () => {
+  const { board } = freshGame();
+  board.TryPlace(FACE_F, 2, 2, BLACK);
+  board._AdvanceTurn();
+  board.SetTurnMode('alternate');
+  assertEqual(board.GetCell(FACE_F, 2, 2), 0, '모드 전환은 새 게임');
+  assertEqual(board.NextColor(), BLACK, '두 모드 다 첫 라운드는 흑 선');
+  assertEqual(board.ActiveFace, FACE_F);
+  board.SetTurnMode('fixed');
+  assertEqual(board.TurnMode, 'fixed');
+});
+
+test('TurnMode_Alternate_ApplyMoveFollowsOrder', () => {
+  // ApplyMove(로컬 핫시트 진입점) 경로에서도 순서가 맞는지 — NextColor를 내부에서 쓴다.
+  const { board } = freshGame();
+  board.SetTurnMode('alternate');
+  const seq = board.FaceSequence;
+  assertTrue(board.ApplyMove(seq[0], 2, 2)); // 흑
+  assertTrue(board.ApplyMove(seq[0], 2, 3)); // 백
+  assertTrue(board.ApplyMove(seq[1], 2, 2)); // 백 (r1 선공)
+  assertEqual(board.GetCell(seq[1], 2, 2), WHITE, 'r1 첫 수는 백이어야 한다');
+  assertTrue(board.ApplyMove(seq[1], 2, 3)); // 흑
+  assertEqual(board.GetCell(seq[1], 2, 3), BLACK);
+  assertEqual(board.NextColor(), BLACK, 'r2 선공은 흑');
+});
+
+// ============================================================
 // 결과 요약
 // ============================================================
 

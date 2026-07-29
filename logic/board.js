@@ -37,6 +37,12 @@ export class Board {
     const cellCount = this._topology.CellCount; // 보드 크기는 topology 인스턴스가 결정
     this._cells = new Array(cellCount).fill(EMPTY);
     this._turnColor = BLACK;
+    // 착수 순서 모드. 'fixed' = 매 면 흑 선(흑백·흑백), 'alternate' = 면마다 선공 교대
+    // (흑백·백흑 — 면이 넘어갈 때 같은 색이 연속 두 수를 두는 게 공정성 메커니즘).
+    this._turnMode = 'fixed';
+    // 현재 라운드(면)에서 둔 수 (0 또는 1). 라운드 완료 판정용 — 색으로 추론하면
+    // alternate 모드에서 라운드 경계 양쪽이 같은 색이라 구분이 불가능하다.
+    this._movesInRound = 0;
     this._winner = EMPTY;
     this._winLine = new Array(WIN_LINE_BUFFER).fill(-1);
     this._winLineCount = 0;
@@ -71,6 +77,30 @@ export class Board {
   get FaceSequence() {
     this.Ensure();
     return this._faceSequence;
+  }
+
+  /** 착수 순서 모드 ('fixed' | 'alternate'). */
+  get TurnMode() {
+    this.Ensure();
+    return this._turnMode;
+  }
+
+  /**
+   * 착수 순서 모드 변경: 'fixed' = 매 면 흑 선(흑백·흑백), 'alternate' = 면마다
+   * 선공 교대(흑백·백흑). 진행 중 전환하면 순서 의미가 꼬이므로 항상 새 게임으로 리셋.
+   */
+  SetTurnMode(mode) {
+    this.Ensure();
+    this._turnMode = mode === 'alternate' ? 'alternate' : 'fixed';
+    this.Clear();
+  }
+
+  // 라운드(면) step의 선공 색. fixed는 항상 흑, alternate는 짝수 라운드 흑 / 홀수 백.
+  _RoundStarter(step) {
+    if (this._turnMode !== 'alternate') return BLACK;
+    let i = step % 2;
+    if (i < 0) i += 2;
+    return i === 0 ? BLACK : WHITE;
   }
 
   get Topology() {
@@ -203,9 +233,10 @@ export class Board {
     this.Ensure();
     const n = this._cells.length;
     for (let i = 0; i < n; i++) this._cells[i] = EMPTY;
-    this._turnColor = BLACK;
-    this._winner = EMPTY;
     this._turnStep = 0; // 착수 면을 F로 되돌림
+    this._turnColor = this._RoundStarter(0); // 두 모드 다 첫 라운드는 흑 선
+    this._movesInRound = 0;
+    this._winner = EMPTY;
     this._winLineCount = 0; // 하이라이트 해제
     this._historyCount = 0; // 무르기 이력 비움
     this._stateGen++; // 상태 변경 감지용
@@ -253,10 +284,16 @@ export class Board {
       this._winner = EMPTY;
       this._winLineCount = 0;
     } else {
-      // _AdvanceTurn 역연산: 무른 수의 색으로 턴을 되돌리고, 그 수가
-      // 백이었다면(라운드 완료로 면이 넘어갔었다면) 면도 되돌린다.
+      // _AdvanceTurn 역연산: 무른 수의 색으로 턴을 되돌리고, _movesInRound로
+      // 그 수가 라운드 몇째 수였는지 판정해 면 복귀 여부를 결정한다.
+      // (alternate 모드에선 라운드 경계 양쪽이 같은 색이라 색 기반 추론이 불가능.)
       this._turnColor = undoneColor;
-      if (undoneColor === WHITE) this._turnStep--;
+      if (this._movesInRound === 1) {
+        this._movesInRound = 0; // 라운드 첫 수를 무름 — 같은 면 유지
+      } else {
+        this._turnStep--; // 라운드 둘째 수를 무름 — 면도 복귀
+        this._movesInRound = 1;
+      }
     }
 
     this._stateGen++;
@@ -301,15 +338,20 @@ export class Board {
   }
 
   /**
-   * 착수 성공 후 호출(ApplyMove 내부/테스트용). 흑↔백 색을 전환하고, 한 면에서
-   * 흑·백이 한 수씩 둔 뒤(= 백이 방금 둔 뒤)에만 다음 면으로 회전한다(2수마다 1회전).
+   * 착수 성공 후 호출(ApplyMove 내부/테스트용). 한 면에서 두 수가 놓이면 다음 면으로
+   * 회전한다(2수마다 1회전). 라운드 완료는 _movesInRound로 판정 — 색으로 추론하면
+   * alternate 모드에서 라운드 경계 양쪽이 같은 색이라 구분할 수 없다.
    */
   _AdvanceTurn() {
-    // 방금 둔 색이 백이면 이 면의 흑·백 한 라운드가 끝난 것 → 다음 면으로.
-    const roundComplete = this._turnColor === WHITE;
-    this._turnColor = this._turnColor === BLACK ? WHITE : BLACK;
-    if (roundComplete) {
-      this._turnStep++; // 다음 면으로 (패턴 A'). ActiveFace가 자동 반영.
+    if (this._movesInRound === 0) {
+      // 라운드 첫 수 → 같은 면에서 상대 색 차례.
+      this._movesInRound = 1;
+      this._turnColor = this._turnColor === BLACK ? WHITE : BLACK;
+    } else {
+      // 라운드 둘째 수 → 다음 면으로 회전, 새 라운드의 선공 색으로.
+      this._movesInRound = 0;
+      this._turnStep++; // ActiveFace가 자동 반영.
+      this._turnColor = this._RoundStarter(this._turnStep);
     }
   }
 
